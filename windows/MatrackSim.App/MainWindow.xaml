@@ -668,7 +668,7 @@
 
                         <!-- CONNECTION · SIGNAL panel (moves here, fills to the bottom) -->
                         <ctl:Card Grid.Row="2" Title="CONNECTION · SIGNAL" Glyph="&#xE704;" Tint="{StaticResource Blue}">
-                            <ScrollViewer VerticalScrollBarVisibility="Hidden" HorizontalScrollBarVisibility="Disabled">
+                            <ScrollViewer x:Name="FaultScroller" VerticalScrollBarVisibility="Hidden" HorizontalScrollBarVisibility="Disabled">
                                 <StackPanel>
                                     <DockPanel Margin="0,0,0,10">
                                         <TextBlock Text="SIGNAL" Style="{StaticResource Sec}" />

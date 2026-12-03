@@ -59,8 +59,12 @@ namespace MatrackSim.App
                     Sim.Config.OdoFlipEnabled = true;                       // so the panel renders with the flip live
                     Sim.RefreshOdoBindings();
                     await System.Threading.Tasks.Task.Delay(1500);          // let the cockpit lay out
-                    OdoSourcesEnd.BringIntoView();          // the LAST row, so the whole block lands in frame
-                    OdoSourcesHeader.BringIntoView();       // then pull the heading back in above it
+                    // BringIntoView does nothing on this ScrollViewer, so set the offset outright:
+                    // measure where the heading sits inside the scrolled content and go there.
+                    FaultScroller.UpdateLayout();
+                    var top = OdoSourcesHeader.TransformToAncestor(FaultScroller)
+                                              .Transform(new System.Windows.Point(0, 0)).Y;
+                    FaultScroller.ScrollToVerticalOffset(FaultScroller.VerticalOffset + top - 8);
                     await Dispatcher.Yield(DispatcherPriority.ContextIdle);
                     await System.Threading.Tasks.Task.Delay(1200);          // let the gauges and bindings settle
                     SaveWindowPng(cliArgs[2]);
