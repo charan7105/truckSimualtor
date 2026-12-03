@@ -840,7 +840,8 @@
                                     <Button Content="SEND ODO REPORT" Style="{StaticResource NeonButton}" Click="SendOdoReport_Click" Margin="0,0,0,2" />
                                     <TextBlock Text="{Binding OdoPrefixHint}" Foreground="{StaticResource Amber}" FontSize="9"
                                                TextWrapping="Wrap" Margin="0,0,0,2" />
-                                    <TextBlock Text="Sent live only, and only with 2+ sources on. The firmware never saves it."
+                                    <TextBlock x:Name="OdoSourcesEnd"
+                                               Text="Sent live only, and only with 2+ sources on. The firmware never saves it."
                                                Foreground="{StaticResource Dim}" FontSize="9" TextWrapping="Wrap" Margin="0,0,0,8" />
                                     <Border Height="1" Background="{StaticResource Stroke}" Margin="0,4,0,8" />
 <TextBlock Text="THE PHONE IGNORES THESE" Style="{StaticResource Sec}" Foreground="{StaticResource Dim}" Margin="0,0,0,4" />
