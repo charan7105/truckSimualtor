@@ -52,3 +52,36 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: gh release upload v1.0.0 MatrackSim-win-x64.zip --clobber --repo ${{ github.repository }}
+
+  # The Windows cockpit cannot be opened from a Mac, so "it compiles" used to be the only check on the
+  # WPF layout. This renders the real window (the `shot` arg scrolls to ODOMETER SOURCES and saves a PNG)
+  # and uploads it, so the panel can actually be reviewed. No BLE adapter on the runner — the app reports
+  # "No Bluetooth adapter" and keeps drawing, which is all the UI check needs.
+  ui-shot:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up .NET 8
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '8.0.x'
+
+      - name: Build the app
+        run: dotnet build windows/MatrackSim.App/MatrackSim.App.csproj -c Release -o app
+
+      - name: Render the window to a PNG
+        shell: pwsh
+        run: |
+          $png = Join-Path $PWD 'windows-cockpit.png'
+          $p = Start-Process -FilePath (Join-Path $PWD 'app/MatrackSim.App.exe') `
+                             -ArgumentList 'shot', $png -PassThru
+          if (-not $p.WaitForExit(90000)) { $p.Kill(); throw 'the app did not exit within 90s' }
+          if (-not (Test-Path $png)) { throw 'no PNG was written — the window never rendered' }
+          "rendered {0:n0} KB" -f ((Get-Item $png).Length / 1KB)
+
+      - name: Upload the screenshot
+        uses: actions/upload-artifact@v4
+        with:
+          name: windows-cockpit-png
+          path: windows-cockpit.png

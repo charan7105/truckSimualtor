@@ -762,10 +762,10 @@
                                     <Button Content="POWER CYCLE STORM x10" Style="{StaticResource NeonButton}" Foreground="{StaticResource Amber}" Click="FaultPowerStorm_Click" Margin="0,0,0,2" />
                                     <TextBlock Text="Phone speaks 'Vehicle Power up' each time. It never raises Power Compliance." Foreground="{StaticResource Dim}" FontSize="9" TextWrapping="Wrap" Margin="0,0,0,8" />
 
-                                                                        <!-- Odometer sources (Sandeep, 13 Nov 2026): two or more sources each reading from its OWN
+                                    <!-- Odometer sources (Sandeep, 13 Nov 2026): two or more sources each reading from its OWN
                                          base, the 00FD odo report, and the lock the report exists to prove.
                                          Mirrors odoSourceSection in the Swift build. -->
-                                    <TextBlock Text="ODOMETER SOURCES" Style="{StaticResource Sec}" Margin="0,0,0,4" />
+                                    <TextBlock x:Name="OdoSourcesHeader" Text="ODOMETER SOURCES" Style="{StaticResource Sec}" Margin="0,0,0,4" />
                                     <TextBlock Text="{Binding OdoSourceSummary}" Foreground="{Binding OdoSourceSummaryBrush}"
                                                FontSize="11" FontWeight="SemiBold" Margin="0,0,0,6" />
                                     <DockPanel Margin="0,0,0,3">

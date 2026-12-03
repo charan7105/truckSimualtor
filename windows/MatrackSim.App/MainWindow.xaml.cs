@@ -8,6 +8,8 @@ using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Input;
 using System.Windows.Interop;
+using System.Windows.Media;
+using System.Windows.Media.Imaging;
 using System.Windows.Threading;
 using Microsoft.Win32;
 using MatrackSim.Core;
@@ -44,6 +46,22 @@ namespace MatrackSim.App
             StateChanged += (s, e) => { ApplyMaximizeInset(); Relayout(); };
             Loaded += (s, e) => { ApplyMaximizeInset(); Relayout(); };
             SizeChanged += (s, e) => Relayout();
+
+            // `shot <file.png>` arg: scroll the odometer-source panel into view, write the rendered window to
+            // a PNG and quit. The macOS build can be screenshotted locally; this is the only way to SEE the
+            // Windows cockpit from a Mac (CI job ui-shot in .github/workflows/build-windows.yml).
+            var cliArgs = Environment.GetCommandLineArgs();
+            if (cliArgs.Length > 2 && cliArgs[1] == "shot")
+            {
+                Loaded += async (s, e) =>
+                {
+                    OdoSourcesHeader.BringIntoView();
+                    await Dispatcher.Yield(DispatcherPriority.ContextIdle);
+                    await System.Threading.Tasks.Task.Delay(1200);          // let the gauges and bindings settle
+                    SaveWindowPng(cliArgs[2]);
+                    Application.Current.Shutdown();
+                };
+            }
 
             // `demo` arg: skip the ignition sweep, load a random route and drive it — mirrors ContentView.onAppear.
             if (Environment.GetCommandLineArgs().Length > 1 && Environment.GetCommandLineArgs()[1] == "demo")
@@ -159,6 +177,21 @@ namespace MatrackSim.App
         private void SendOdoReport_Click(object sender, RoutedEventArgs e) => Sim.SendOdoReport();
 
         /// <summary>LO is what 00FD firmware sends; XO is what the ELD app actually parses.</summary>
+        /// <summary>Render the live window to a PNG (used by the `shot` arg, so the Windows cockpit can be
+        /// reviewed from a Mac). RenderTargetBitmap draws the visual tree itself — no screen grab needed.</summary>
+        private void SaveWindowPng(string path)
+        {
+            var w = (int)Math.Max(1, ActualWidth);
+            var h = (int)Math.Max(1, ActualHeight);
+            var bmp = new RenderTargetBitmap(w, h, 96, 96, PixelFormats.Pbgra32);
+            bmp.Render(this);
+            var png = new PngBitmapEncoder();
+            png.Frames.Add(BitmapFrame.Create(bmp));
+            using var fs = File.Create(path);
+            png.Save(fs);
+            Console.WriteLine($"[shot] wrote {path} ({w}x{h})");
+        }
+
         private void OdoPrefix_Changed(object sender, SelectionChangedEventArgs e)
         {
             if (Sim == null) return;
