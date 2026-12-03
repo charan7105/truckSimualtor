@@ -55,6 +55,10 @@ namespace MatrackSim.App
             {
                 Loaded += async (s, e) =>
                 {
+                    Sim.SkipStartup();                                      // past the ignition splash, into the cockpit
+                    Sim.Config.OdoFlipEnabled = true;                       // so the panel renders with the flip live
+                    Sim.RefreshOdoBindings();
+                    await System.Threading.Tasks.Task.Delay(1500);          // let the cockpit lay out
                     OdoSourcesHeader.BringIntoView();
                     await Dispatcher.Yield(DispatcherPriority.ContextIdle);
                     await System.Threading.Tasks.Task.Delay(1200);          // let the gauges and bindings settle
