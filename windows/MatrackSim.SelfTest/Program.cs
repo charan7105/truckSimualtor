@@ -279,8 +279,7 @@ namespace MatrackSim.SelfTest
                 // rules (MatrackELD/Utils/OdoSource.swift), so the two builds cannot drift.
                 var cfg2 = new SimConfig();
                 var eng2 = new EngineState { OdometerMiles = 10000 };
-                for (int i = 0; i < cfg2.OdoSources.Count; i++)
-                    eng2.OdoSourceOffsetMiles[i] = cfg2.OdoSources[i].OffsetMiles;
+                eng2.OdoSourceOffsetMiles = OdoLadder.Offsets(cfg2.OdoSources);   // the app's own seeding
 
                 var enabledSlots = OdoLadder.ActiveSlots(cfg2.OdoSources);
                 var vals = enabledSlots.Select(s => (int)System.Math.Round(eng2.OdoSourceMiles(s))).ToList();
@@ -385,8 +384,7 @@ namespace MatrackSim.SelfTest
                 Func<bool, int?, string> wireOdoRaw = (onSecond, locked) =>
                 {
                     var e3 = new EngineState { OdometerMiles = 10000 };
-                    for (int i = 0; i < cfg2.OdoSources.Count; i++)
-                        e3.OdoSourceOffsetMiles[i] = cfg2.OdoSources[i].OffsetMiles;
+                    e3.OdoSourceOffsetMiles = OdoLadder.Offsets(cfg2.OdoSources);
                     var slot = OdoLadder.Selected(cfg2.OdoSources, true, locked, onSecond);
                     if (slot.HasValue && cfg2.OdoSources[slot.Value].OffsetMiles != 0)
                         e3.WireFaults[4] = new WireFault(

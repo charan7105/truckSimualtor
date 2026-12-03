@@ -293,8 +293,7 @@ enum SelfTest {
             var cfg2 = SimConfig()
             let eng = EngineState()
             eng.odometerMiles = 10_000
-            eng.odoSourceOffsetMiles = Dictionary(uniqueKeysWithValues:
-                cfg2.odoSources.enumerated().map { ($0.offset, $0.element.offsetMiles) })
+            eng.odoSourceOffsetMiles = OdoLadder.offsets(cfg2.odoSources)   // the app's own seeding
 
             // REQ 1 — two or more sources, and REQ 2 — each starting from a different value.
             let enabled = cfg2.odoSources.enumerated().filter { $0.element.enabled }.map { $0.offset }

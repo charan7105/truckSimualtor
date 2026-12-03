@@ -506,6 +506,10 @@ namespace MatrackSim.App
             // hours, position and fuel across launches — see SimPersistedState for why the app cares.
             var saved = SimPersistedState.Load();
             if (saved != null) engine.Restore(saved);
+            // The per-source offsets are config too. ApplyOdoSources re-syncs them every tick so live
+            // slider edits take effect, but the ODOMETER SOURCES rows are read BEFORE the first tick -
+            // without this every enabled source reads the bare odometer until the truck covers a mile.
+            engine.OdoSourceOffsetMiles = OdoLadder.Offsets(Config.OdoSources);
             Mirror();
         }
 
@@ -606,9 +610,7 @@ namespace MatrackSim.App
         /// </summary>
         private void ApplyOdoSources(double dt)
         {
-            engine.OdoSourceOffsetMiles.Clear();
-            for (int i = 0; i < Config.OdoSources.Count; i++)
-                engine.OdoSourceOffsetMiles[i] = Config.OdoSources[i].OffsetMiles;
+            engine.OdoSourceOffsetMiles = OdoLadder.Offsets(Config.OdoSources);
 
             if (Config.OdoFlipEnabled && !Config.OdoLockedSlot.HasValue && ActiveOdoSlots.Count >= 2)
             {

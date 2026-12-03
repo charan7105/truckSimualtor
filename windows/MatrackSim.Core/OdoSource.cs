@@ -55,6 +55,18 @@ namespace MatrackSim.Core
     /// </summary>
     public static class OdoLadder
     {
+        /// <summary>
+        /// Per-slot offsets for the engine. One place, so the controller, the config seeding and the
+        /// selftest cannot drift apart - the rows once read the bare odometer because the seeding and
+        /// the test each built this dictionary themselves. Mirrors OdoLadder.offsets in Swift.
+        /// </summary>
+        public static Dictionary<int, double> Offsets(List<OdoSourceConfig> sources)
+        {
+            var map = new Dictionary<int, double>();
+            for (int i = 0; i < sources.Count; i++) map[i] = sources[i].OffsetMiles;
+            return map;
+        }
+
         /// <summary>Enabled slots in priority order. Virtual "overrides all", so it leads when on.</summary>
         public static List<int> ActiveSlots(List<OdoSourceConfig> sources)
         {

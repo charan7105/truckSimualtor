@@ -333,6 +333,10 @@ final class SimController: NSObject, ObservableObject, CBPeripheralManagerDelega
         // A restart must look like a power cycle, not a factory reset. Carry the odometer, engine
         // hours, position and fuel across launches — see SimPersistedState for why the app cares.
         if let saved = SimPersistedState.load() { engine.restore(saved) }
+        // The per-source offsets are config too. applyOdoSources re-syncs them every tick so live
+        // slider edits take effect, but the ODOMETER SOURCES rows are read BEFORE the first tick —
+        // without this every enabled source reads the bare odometer until the truck covers a mile.
+        engine.odoSourceOffsetMiles = OdoLadder.offsets(config.odoSources)
         mirror()
     }
 
@@ -633,8 +637,7 @@ final class SimController: NSObject, ObservableObject, CBPeripheralManagerDelega
     /// value reaches the packet without touching `engine.odometerMiles` — the truck's own odometer
     /// must keep running underneath, which is what makes every source rise together.
     private func applyOdoSources(dt: Double) {
-        engine.odoSourceOffsetMiles = Dictionary(uniqueKeysWithValues:
-            config.odoSources.enumerated().map { ($0.offset, $0.element.offsetMiles) })
+        engine.odoSourceOffsetMiles = OdoLadder.offsets(config.odoSources)
 
         if config.odoFlipEnabled && config.odoLockedSlot == nil && activeOdoSlots.count >= 2 {
             // Simulated time, not wall clock: every other clock in step() is scaled, so at 30x the

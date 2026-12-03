@@ -56,8 +56,8 @@ namespace MatrackSim.App
                 Loaded += async (s, e) =>
                 {
                     Sim.SkipStartup();                                      // past the ignition splash, into the cockpit
-                    Sim.Config.OdoFlipEnabled = true;                       // so the panel renders with the flip live
-                    Sim.RefreshOdoBindings();
+                    // Nothing else is touched on purpose: the point is to see the panel exactly as it
+                    // looks on a fresh launch, with no control poked to force a binding refresh.
                     await System.Threading.Tasks.Task.Delay(1500);          // let the cockpit lay out
                     // BringIntoView does nothing on this ScrollViewer, so set the offset outright:
                     // measure where the heading sits inside the scrolled content and go there.

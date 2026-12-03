@@ -254,6 +254,13 @@ enum OdoSourceSlot: Int, CaseIterable, Codable, Identifiable {
 enum OdoLadder {
     /// Enabled slots in priority order. Virtual is last in the table but "overrides all" in the
     /// firmware's ladder, so it is pulled to the front when present.
+    /// Per-slot offsets for the engine. One place, so the controller, the config seeding and the
+    /// self-test cannot drift apart — the rows once read the bare odometer because the seeding and
+    /// the test each built this dictionary themselves.
+    static func offsets(_ sources: [OdoSourceConfig]) -> [Int: Double] {
+        Dictionary(uniqueKeysWithValues: sources.enumerated().map { ($0.offset, $0.element.offsetMiles) })
+    }
+
     static func activeSlots(_ sources: [OdoSourceConfig]) -> [Int] {
         var slots = OdoSourceSlot.allCases
             .filter { sources.indices.contains($0.rawValue) && sources[$0.rawValue].enabled }
