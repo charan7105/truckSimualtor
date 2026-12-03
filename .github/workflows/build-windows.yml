@@ -74,8 +74,11 @@ jobs:
         shell: pwsh
         run: |
           $png = Join-Path $PWD 'windows-cockpit.png'
-          $p = Start-Process -FilePath (Join-Path $PWD 'app/MatrackSim.App.exe') `
-                             -ArgumentList 'shot', $png -PassThru
+          $exe = Get-ChildItem -Path $PWD -Recurse -Filter MatrackSim.App.exe |
+                 Sort-Object LastWriteTime -Descending | Select-Object -First 1
+          if (-not $exe) { throw 'MatrackSim.App.exe was not built' }
+          "running $($exe.FullName)"
+          $p = Start-Process -FilePath $exe.FullName -ArgumentList 'shot', $png -PassThru
           if (-not $p.WaitForExit(90000)) { $p.Kill(); throw 'the app did not exit within 90s' }
           if (-not (Test-Path $png)) { throw 'no PNG was written — the window never rendered' }
           "rendered {0:n0} KB" -f ((Get-Item $png).Length / 1KB)
