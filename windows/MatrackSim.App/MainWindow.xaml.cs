@@ -66,26 +66,20 @@ namespace MatrackSim.App
                     // for it: the measure below then runs against an unlaid-out tree and the offset is 0.
                     await System.Threading.Tasks.Task.Delay(600);
                     await Dispatcher.Yield(DispatcherPriority.ContextIdle);
-                    // BringIntoView does nothing on this ScrollViewer, so set the offset outright:
-                    // measure where the heading sits inside the scrolled content and go there.
+                    // BringIntoView does nothing once the heading is already at the top of the viewport,
+                    // so set the offset outright: measure where the heading sits inside the scrolled
+                    // content and go there. Proven by the numbers below (offset 672 = top 680 - 8).
                     FaultScroller.UpdateLayout();
                     var top = OdoSourcesHeader.TransformToAncestor(FaultScroller)
                                               .Transform(new System.Windows.Point(0, 0)).Y;
                     FaultScroller.ScrollToVerticalOffset(FaultScroller.VerticalOffset + top - 8);
                     FaultScroller.UpdateLayout();
-                    // Scrolling by offset alone silently did nothing when the tab had just been realised,
-                    // so ask the element itself as well - whichever works, the heading ends up on screen.
-                    OdoSourcesHeader.BringIntoView();
-                    FaultScroller.UpdateLayout();
                     // Say what actually happened next to the PNG. This is a WinExe: Console.WriteLine goes
-                    // nowhere, so a wrong render could only be guessed at from the picture.
-                    try
-                    {
-                        System.IO.File.WriteAllText(System.IO.Path.ChangeExtension(cliArgs[2], ".txt"),
-                            $"odo header at {top:0} in a {FaultScroller.ScrollableHeight:0}-tall scroll, "
-                            + $"offset now {FaultScroller.VerticalOffset:0}, viewport {FaultScroller.ViewportHeight:0}\n");
-                    }
-                    catch { }
+                    // nowhere, so a wrong render could only be guessed at from the picture. No try/catch -
+                    // this runs only under the `shot` CLI arg, and a failed write should fail the CI job.
+                    System.IO.File.WriteAllText(System.IO.Path.ChangeExtension(cliArgs[2], ".txt"),
+                        $"odo header at {top:0} in a {FaultScroller.ScrollableHeight:0}-tall scroll, "
+                        + $"offset now {FaultScroller.VerticalOffset:0}, viewport {FaultScroller.ViewportHeight:0}\n");
                     await Dispatcher.Yield(DispatcherPriority.ContextIdle);
                     await System.Threading.Tasks.Task.Delay(1200);          // let the gauges and bindings settle
                     SaveWindowPng(cliArgs[2]);
