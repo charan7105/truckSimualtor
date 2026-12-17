@@ -59,6 +59,10 @@ namespace MatrackSim.App
                     // Nothing else is touched on purpose: the point is to see the panel exactly as it
                     // looks on a fresh launch, with no control poked to force a binding refresh.
                     await System.Threading.Tasks.Task.Delay(1500);          // let the cockpit lay out
+                    // The odometer panel lives on the "Bad data" tab, which is not the one that opens,
+                    // so select it before measuring - otherwise the content has never been laid out.
+                    NetTabs.SelectedIndex = 2;
+                    await Dispatcher.Yield(DispatcherPriority.ContextIdle);
                     // BringIntoView does nothing on this ScrollViewer, so set the offset outright:
                     // measure where the heading sits inside the scrolled content and go there.
                     FaultScroller.UpdateLayout();
@@ -256,6 +260,31 @@ namespace MatrackSim.App
         {
             int mph = int.Parse(Param(sender), CultureInfo.InvariantCulture);
             Sim.SetSpeed(mph);             // Swift: sim.setSpeed(Double(v)) — presets are mph
+        }
+
+        /// <summary>
+        /// Device-ID presets. "FILLER" is Teja's reported case: 9 hex characters padded out with
+        /// three 0xFF bytes, which the wire sends as real single bytes (Latin-1), not as UTF-8 pairs.
+        /// "CUSTOM" leaves whatever is typed in the box. Mirrors the Swift MACCase list.
+        /// </summary>
+        private void DeviceMacCase_Changed(object sender, SelectionChangedEventArgs e)
+        {
+            if (Sim == null) return;
+            var item = DeviceMacCase.SelectedItem as ComboBoxItem;
+            if (item == null) return;
+            string tag = (item.Tag as string) ?? "";
+            if (tag == "CUSTOM") return;
+            Sim.DeviceMAC = tag == "FILLER" ? "87CB6819A\u00FF\u00FF\u00FF" : tag;
+        }
+
+        private void SendDeviceMac_Click(object sender, RoutedEventArgs e) => Sim.SendMacNow();
+
+        /// <summary>Runs whatever the Next-step strip is currently offering. Mirrors the Swift NextStep.run.</summary>
+        private async void NextStep_Click(object sender, RoutedEventArgs e)
+        {
+            if (!Sim.IgnitionOn) { Sim.SetEngine(true); return; }
+            if (Sim.HasRoute) { Sim.StartRouteDrive(); return; }
+            await Sim.LoadRandomRoute();
         }
 
         private void TimeScale_Click(object sender, RoutedEventArgs e)
