@@ -27,8 +27,11 @@ Windows BLE advertising **requires the Bluetooth adapter to support the *periphe
 honestly reports **"Adapter can't advertise"** and the phone will never see it. This is **not a code bug.**
 
 - Check support: run the peripheral-role one-liner in `windows/README.md`. `True` = OK, `False` = can't advertise.
-- Fixes: use a **peripheral-capable USB BLE dongle**, or the **ESP32 advertiser** (planned hardware, see
+- Fixes: use a **peripheral-capable USB BLE dongle**, or the **ESP32 advertiser** (see
   `SIMULATOR_FIDELITY_AUDIT.md`). macOS does not have this limitation.
+- ESP32: flash **`esp32/MatrackTrackerESP32/`** (from Sandeep, builds for the ESP32-C3 and the classic
+  ESP32, answers `#drop`). The older `esp32/MatrackEldAdvertiser/` has no `#drop`, so a DROP leaves the
+  phone connected, and it does not compile for the C3.
 - Advertising still needs **Bluetooth ON**; `failed to create GATT service: RadioNotAvailable` = radio off.
 
 The macOS side has no peripheral-role limit but **cannot control RSSI / TX power** (no OS API) — the reason
@@ -42,6 +45,7 @@ the ESP32 is planned. See the audit doc.
 | Packet build + chunk framing | `MTPacket.swift` | `MatrackSim.Core/MTPacket.cs` |
 | Packet decode (self-test mirror of the app parser) | `MTPacketDecoder.swift` | `MatrackSim.Core/MTPacketDecoder.cs` |
 | Engine/telemetry model | `EngineState.swift` | `MatrackSim.Core/EngineState.cs` |
+| GPS receiver (lock / sats / the wrong position a lost fix reports) | `GpsModel.swift` | `MatrackSim.Core/GpsModel.cs` |
 | Wire-packet builders | `Scenario.swift` (`WireBuilder`) | `MatrackSim.Core/Scenario.cs` |
 | Config (all tunables) | `SimConfig.swift` | `MatrackSim.Core/SimConfig.cs` |
 | Headless self-test | `SelfTest.swift` (`swift run MatrackTruckSim selftest`) | `MatrackSim.SelfTest/Program.cs` |
