@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Collections.Specialized;
 using System.Globalization;
 using System.IO;
@@ -379,12 +380,54 @@ namespace MatrackSim.App
         private void AutoSignal_Click(object sender, RoutedEventArgs e) => Sim.SetAutoSignal(!Sim.AutoSignal);
 
         // MARK: - ESP32 (USB-serial) transport
+
+        /// <summary>One row of the port picker: "COM3 · Silicon Labs CP210x", with COM3 as its value.</summary>
+        private sealed class PortChoice
+        {
+            public string Port { get; set; }
+            public string Label { get; set; }
+            public override string ToString() => Label;
+        }
+
+        /// <summary>
+        /// COM3, COM7, COM11 tells a tester nothing about which one is the board. Windows knows the
+        /// device's own name, so show it, and remember the port that worked last time.
+        /// </summary>
         private void RefreshPorts()
         {
-            string keep = PortBox.SelectedItem as string;
-            PortBox.ItemsSource = System.IO.Ports.SerialPort.GetPortNames();
-            if (keep != null) PortBox.SelectedItem = keep;
-            else if (PortBox.Items.Count > 0) PortBox.SelectedIndex = 0;
+            string keep = (PortBox.SelectedItem as PortChoice)?.Port
+                          ?? Sim.Config.SerialPortName
+                          ?? "";
+            var friendly = FriendlyPortNames();
+            var rows = new List<PortChoice>();
+            foreach (var p in System.IO.Ports.SerialPort.GetPortNames())
+                rows.Add(new PortChoice { Port = p, Label = friendly.TryGetValue(p, out var n) ? $"{p} · {n}" : p });
+            PortBox.ItemsSource = rows;
+            var match = rows.Find(r => r.Port == keep);
+            if (match != null) PortBox.SelectedItem = match;
+            else if (rows.Count > 0) PortBox.SelectedIndex = 0;
+        }
+
+        /// <summary>COM port -> the device's own name, from WMI. Empty if WMI will not answer.</summary>
+        private static Dictionary<string, string> FriendlyPortNames()
+        {
+            var map = new Dictionary<string, string>();
+            try
+            {
+                using (var search = new System.Management.ManagementObjectSearcher(
+                           "SELECT Name FROM Win32_PnPEntity WHERE Name LIKE '%(COM%'"))
+                foreach (var dev in search.Get())
+                {
+                    string name = dev["Name"] as string;                     // "Silicon Labs CP210x ... (COM3)"
+                    if (string.IsNullOrEmpty(name)) continue;
+                    int open = name.LastIndexOf("(COM", StringComparison.Ordinal);
+                    int close = open >= 0 ? name.IndexOf(')', open) : -1;
+                    if (open < 0 || close < 0) continue;
+                    map[name.Substring(open + 1, close - open - 1)] = name.Substring(0, open).Trim();
+                }
+            }
+            catch (Exception ex) { System.Diagnostics.Debug.WriteLine("port names: " + ex.Message); }
+            return map;
         }
 
         private void PortBox_DropDownOpened(object sender, EventArgs e) => RefreshPorts();
@@ -397,7 +440,7 @@ namespace MatrackSim.App
         private void Esp32Toggle_Click(object sender, RoutedEventArgs e)
         {
             bool on = ((System.Windows.Controls.Primitives.ToggleButton)sender).IsChecked == true;
-            Sim.Config.SerialPortName = PortBox.SelectedItem as string ?? "";
+            Sim.Config.SerialPortName = (PortBox.SelectedItem as PortChoice)?.Port ?? "";
             Sim.SwitchTransport(on ? SimConfig.Transport.Esp32Serial : SimConfig.Transport.Ble);
         }
 

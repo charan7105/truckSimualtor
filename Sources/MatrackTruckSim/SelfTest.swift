@@ -20,6 +20,9 @@ enum SelfTest {
         if let f = gpsUnit() { print("GPS unit: FAIL — \(f)"); allPass = false }
         else { print("GPS unit: PASS — locked/weak/no-fix (frozen, behind, scatter), auto, stored dump") }
 
+        if let f = esp32WireUnit() { print("ESP32 wire unit: FAIL — \(f)"); allPass = false }
+        else { print("ESP32 wire unit: PASS — Latin-1 keeps one byte per char, UTF-8 did not") }
+
         if let f = watchdogUnit() { print("Watchdog unit: FAIL — \(f)"); allPass = false }
         else { print("Watchdog unit: PASS — an outage never counts as a lost watchdog") }
 
@@ -895,6 +898,26 @@ enum SelfTest {
             return "stored dump: plain decode"
         }
         if p0.gpsLocked != true || p0.lat != p1.lat || p0.lon != p1.lon { return "stored dump: LOCKED default must be unchanged" }
+        return nil
+    }
+
+    /// The ESP32 transport writes each frame as a text LINE, so the text encoding decides the bytes the
+    /// board forwards. UTF-8 turns 0xFF into C3 BF - two bytes - so a fault packet carrying filler would
+    /// reach the phone differently over ESP32 than over BLE. wireBytes is 1:1.
+    /// Mirrors Esp32WireUnit in the C# self-test.
+    private static func esp32WireUnit() -> String? {
+        let e = EngineState(); e.ignitionOn = true; e.speedMph = 60
+        var probe = Array(MTPacket.frame(MTPacket.livePosition(e))[0])
+        probe += [0xFF, 0x80, 0x7F]          // the same filler bytes the odometer/VIN fillers use
+
+        let text = String(probe.map { Character(UnicodeScalar($0)) })   // Latin-1: one byte -> one scalar
+        let roundTrip = Array(MTPacket.wireBytes(text))
+        if roundTrip.count != probe.count { return "Latin-1 changed the length" }
+        for i in 0 ..< probe.count where roundTrip[i] != probe[i] {
+            return "Latin-1 changed byte \(i): \(String(probe[i], radix: 16)) -> \(String(roundTrip[i], radix: 16))"
+        }
+        // and prove the old path really was lossy, so this check cannot quietly stop testing anything
+        if Array(text.utf8).count == probe.count { return "UTF-8 was expected to corrupt 0xFF/0x80 but did not" }
         return nil
     }
 

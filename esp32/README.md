@@ -36,6 +36,23 @@ build** — `MatrackEldAdvertiser` has no `#drop` and the phone will stay connec
 Board settings for the C3: `ESP32C3 Dev Module`, partition **Huge APP**, USB CDC On Boot **Disabled**
 (CP210x boards). Its own notes: [`MatrackTrackerESP32/README.md`](MatrackTrackerESP32/README.md).
 
+## Sandeep's open list — status (18 Dec 2026)
+
+| | Was | Now |
+|---|---|---|
+| A1 | DROP only sent `#adv off`, phone stayed connected | `#drop` |
+| A2 | `#disconnected` cleaned up differently to BLE | one shared path |
+| A3 | serial writes unsynchronised | locked |
+| A4 | unplug killed the reader thread silently | "ESP32 unplugged", transport switched off |
+| A5 | a board reset lost TX power + adv state | restored on its boot line |
+| A6 | bare `COM3`, not remembered, "Access denied" | device names, port remembered, "close the Serial Monitor" |
+| A7 | frames written as UTF-8 (0xFF → C3 BF) | Latin-1, 1 byte per char, self-tested both builds |
+| A8 | status/footer said `ELD-MA` | the name from `#status`, e.g. `ELD-MA:1A2B` |
+| B4 | VIN lost on every launch | VIN and port persisted |
+
+B3 and B6 are deliberately left: they target the old stored-dump code, which has since been
+rewritten, so they need re-checking case by case rather than porting.
+
 ## Status
 **Scaffold only — not yet wired to the desktop app, untested (no hardware yet).** The firmware is complete;
 the desktop side still needs a small "serial transport" that mirrors its BLE send path to the COM/tty port

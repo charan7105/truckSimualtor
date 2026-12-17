@@ -98,7 +98,13 @@ final class SimController: NSObject, ObservableObject, CBPeripheralManagerDelega
 
     let route = RouteEngine()
 
-    var advertisedName: String { config.advertisedName }
+    /// What the phone actually sees. In ESP32 mode the board appends its own MAC suffix
+    /// (ELD-MA:1A2B), so prefer the name it reported over the one we configured.
+    var advertisedName: String {
+        config.link == .esp32Serial && !boardAdvertisedName.isEmpty ? boardAdvertisedName : config.advertisedName
+    }
+    /// Name read from the board's "#status ... name=" reply; empty until it answers.
+    @Published var boardAdvertisedName = ""
 
     private var manager: CBPeripheralManager!
     private var dataChar: CBMutableCharacteristic!
@@ -173,8 +179,14 @@ final class SimController: NSObject, ObservableObject, CBPeripheralManagerDelega
         guard !config.serialPortName.isEmpty else { status = "No serial port selected"; statusColor = Theme.red; return }
         let fd = open(config.serialPortName, O_RDWR | O_NOCTTY | O_NONBLOCK)
         guard fd >= 0 else {
-            status = "Serial open failed"; statusColor = Theme.red
-            info("✗ \(config.serialPortName): \(String(cString: strerror(errno)))")
+            // EBUSY/EACCES is almost always the Arduino Serial Monitor still holding the board.
+            if errno == EBUSY || errno == EACCES {
+                status = "Port busy"; statusColor = Theme.red
+                info("✗ \(config.serialPortName) is held by another program — close the Arduino Serial Monitor (or whatever has the board open) and turn ESP32 on again")
+            } else {
+                status = "Serial open failed"; statusColor = Theme.red
+                info("✗ \(config.serialPortName): \(String(cString: strerror(errno)))")
+            }
             return
         }
         // 115200 8N1, raw.
@@ -194,6 +206,7 @@ final class SimController: NSObject, ObservableObject, CBPeripheralManagerDelega
         status = "ESP32 on \(config.serialPortName)"; statusColor = Theme.amber
         info("serial transport open on \(config.serialPortName) @115200")
         setTxPower(config.txPowerDbm)                 // push the current signal level to the board
+        serialControl("#status")                      // and learn the name the phone will see
     }
 
     func stopSerial() {
@@ -206,6 +219,10 @@ final class SimController: NSObject, ObservableObject, CBPeripheralManagerDelega
         guard serialFD >= 0 else { return }
         var buf = [UInt8](repeating: 0, count: 1024)
         let n = read(serialFD, &buf, buf.count)
+        // 0 = EOF, and anything but EAGAIN is the device going away. Without this the source just stops
+        // firing: the status still reads "ESP32 on /dev/cu.usbserial" with nothing behind it and every
+        // packet silently going nowhere.
+        if n == 0 || (n < 0 && errno != EAGAIN) { onSerialLost(); return }
         guard n > 0 else { return }
         serialLineBuf += String(decoding: buf[0..<n], as: UTF8.self)
         while let nl = serialLineBuf.firstIndex(of: "\n") {
@@ -232,7 +249,38 @@ final class SimController: NSObject, ObservableObject, CBPeripheralManagerDelega
             } else if connected || linkDown || !undeliveredStored.isEmpty {
                 onCentralDisconnected()
             }
-        } else { info(line) }                                               // #txpower ok / #status / banner
+        } else if line.contains("tracker starting") {
+            // The board rebooted under us (RST, a power blip, a fresh flash). It came up with its own
+            // defaults, so the TX power and advertising state we set are gone - a test would silently
+            // run at full power, or advertise in the middle of an out-of-range window.
+            info("ESP32 rebooted — restoring TX power and advertising state")
+            setTxPower(config.txPowerDbm)
+            serialControl(linkDown ? "#adv off" : "#adv on")
+            serialControl("#status")                                        // and re-read the real name
+        } else if line.hasPrefix("#status") {
+            // The board advertises ELD-MA:<last4 MAC>, not the bare ELD-MA we assumed. iOS
+            // manual-connect shows that exact string, so the status line has to say what the phone
+            // will actually see.
+            if let r = line.range(of: "name="), case let rest = line[r.upperBound...],
+               case let name = String(rest.prefix(while: { !$0.isWhitespace })),
+               !name.isEmpty, name != boardAdvertisedName {
+                boardAdvertisedName = name
+                info("ESP32 advertises as \"\(name)\"")
+                if !connected && !linkDown { status = "Advertising as \(advertisedName) (ESP32)" }
+            }
+            info(line)
+        } else { info(line) }                                               // #txpower ok / banner
+
+    }
+
+    /// The board went away on its own (unplugged, or its USB bridge reset too hard).
+    private func onSerialLost() {
+        let port = config.serialPortName
+        stopSerial()
+        connected = false; streaming = false
+        config.link = .ble                                                   // flip the toggle back for real
+        status = "ESP32 unplugged (\(port))"; statusColor = Theme.red
+        info("✗ lost the ESP32 on \(port) — plug it back in and turn ESP32 on again")
     }
 
     private func serialWrite(_ s: String) {
@@ -348,7 +396,13 @@ final class SimController: NSObject, ObservableObject, CBPeripheralManagerDelega
         engine.fuelBurnPctPerMile = config.fuelBurnPctPerMile
         // A restart must look like a power cycle, not a factory reset. Carry the odometer, engine
         // hours, position and fuel across launches — see SimPersistedState for why the app cares.
-        if let saved = SimPersistedState.load() { engine.restore(saved) }
+        if let saved = SimPersistedState.load() {
+            engine.restore(saved)
+            // Setup the tester chose last time: a 17-character VIN is not worth re-typing every launch,
+            // and the board is rarely on a different port than it was five minutes ago.
+            if let v = saved.vin, !v.isEmpty { device.vin = v }
+            if let p = saved.serialPortName, !p.isEmpty { config.serialPortName = p }
+        }
         // The per-source offsets are config too. applyOdoSources re-syncs them every tick so live
         // slider edits take effect, but the ODOMETER SOURCES rows are read BEFORE the first tick —
         // without this every enabled source reads the bare odometer until the truck covers a mile.
@@ -382,7 +436,7 @@ final class SimController: NSObject, ObservableObject, CBPeripheralManagerDelega
             return false
         }
         engine.odometerMiles = miles
-        engine.persisted.save(); mirror(); info("odometer set to \(String(format: "%.1f", miles)) mi")
+        saveState(); mirror(); info("odometer set to \(String(format: "%.1f", miles)) mi")
         return true
     }
 
@@ -398,7 +452,7 @@ final class SimController: NSObject, ObservableObject, CBPeripheralManagerDelega
             return false
         }
         engine.engineHours = hours
-        engine.persisted.save(); mirror(); info("engine hours set to \(String(format: "%.2f", hours)) h")
+        saveState(); mirror(); info("engine hours set to \(String(format: "%.2f", hours)) h")
         return true
     }
 
@@ -406,7 +460,7 @@ final class SimController: NSObject, ObservableObject, CBPeripheralManagerDelega
     func setFuel(tank1: Double? = nil, tank2: Double? = nil) {
         if let t1 = tank1 { engine.fuelLevelPct = min(100, max(0, t1)) }
         if let t2 = tank2 { engine.fuelLevel2Pct = min(100, max(0, t2)) }
-        engine.persisted.save(); mirror()
+        saveState(); mirror()
     }
 
     // MARK: - Manual controls
@@ -884,6 +938,15 @@ final class SimController: NSObject, ObservableObject, CBPeripheralManagerDelega
 
     /// Back in range: resume. If we forced a disconnect (manager torn down) we re-advertise so the app
     /// reconnects; otherwise just restore the stream/status.
+    /// Persist the session. The engine owns the telemetry half; the VIN and the chosen port live out
+    /// here, so they are stamped on before the write rather than lost on every launch.
+    private func saveState() {
+        var st = engine.persisted
+        st.vin = device.vin
+        st.serialPortName = config.serialPortName
+        st.save()
+    }
+
     func resumeLink() {
         dropTimer?.invalidate(); dropTimer = nil; dropEndsAt = nil
         linkDown = false
@@ -1377,7 +1440,7 @@ final class SimController: NSObject, ObservableObject, CBPeripheralManagerDelega
         applyOdoSources(dt: dt)                             // multi-source odometer + the customer's flip
         tickGps(dt: dt)                                     // GPS receiver: lock / satellites / reported position
         stateSaveCountdown -= dt                            // persist so a restart resumes, not resets
-        if stateSaveCountdown <= 0 { stateSaveCountdown = 5; engine.persisted.save() }
+        if stateSaveCountdown <= 0 { stateSaveCountdown = 5; saveState() }
         mirror()
         detectLowFuel()                                     // raise the "open the Fuel App / refuel" prompt when low
 

@@ -262,7 +262,17 @@ namespace MatrackSim.App
 
         public RouteEngine Route { get; } = new RouteEngine();
 
-        public string AdvertisedName => Config.AdvertisedName;
+        /// <summary>
+        /// What the phone actually sees. In ESP32 mode the board appends its own MAC suffix
+        /// (ELD-MA:1A2B), so prefer the name it reported over the one we configured.
+        /// </summary>
+        public string AdvertisedName =>
+            Config.Link == SimConfig.Transport.Esp32Serial && !string.IsNullOrEmpty(BoardAdvertisedName)
+                ? BoardAdvertisedName : Config.AdvertisedName;
+
+        /// <summary>Name read from the board's "#status ... name=" reply; empty until it answers.</summary>
+        public string BoardAdvertisedName { get; private set; } = "";
+
 
         // MARK: - BLE peripheral (WinRT GATT) + private sim state
         private GattServiceProvider serviceProvider;          // CBPeripheralManager → GattServiceProvider
@@ -335,8 +345,11 @@ namespace MatrackSim.App
             { Status = "No serial port selected"; StatusColorValue = StatusColor.Red; return; }
             try
             {
+                // Latin-1, NOT UTF-8: one char == one byte. A fault packet carrying 0xFF filler went out
+                // as C3 BF over UTF-8, so the ESP32 forwarded two bytes where the BLE path sends one and
+                // the phone saw a different packet depending on the transport. MTPacket.Frame is bytes.
                 serialPort = new System.IO.Ports.SerialPort(Config.SerialPortName, 115200)
-                { NewLine = "\n", Encoding = Encoding.UTF8, DtrEnable = false, RtsEnable = false, WriteTimeout = 500 };
+                { NewLine = "\n", Encoding = MTPacket.Latin1, DtrEnable = false, RtsEnable = false, WriteTimeout = 500 };
                 serialPort.Open();
                 serialRunning = true;
                 serialReader = new System.Threading.Thread(SerialReadLoop) { IsBackground = true };
@@ -344,6 +357,14 @@ namespace MatrackSim.App
                 Status = $"ESP32 on {Config.SerialPortName}"; StatusColorValue = StatusColor.Amber;
                 Info($"serial transport open on {Config.SerialPortName} @115200");
                 SetTxPower(Config.TxPowerDbm);                 // push the current signal level to the board
+                SerialControl("#status");                      // and learn the name the phone will see
+            }
+            catch (UnauthorizedAccessException)
+            {
+                // Far and away the most common one: the Arduino IDE's Serial Monitor still owns the port.
+                // "Access to the path 'COM3' is denied" sends people hunting for a permissions problem.
+                Status = "Port busy"; StatusColorValue = StatusColor.Red;
+                Info($"✗ {Config.SerialPortName} is held by another program — close the Arduino Serial Monitor (or whatever has the board open) and turn ESP32 on again");
             }
             catch (Exception ex)
             { Status = "Serial open failed"; StatusColorValue = StatusColor.Red; Info($"✗ {Config.SerialPortName}: {ex.Message}"); }
@@ -361,11 +382,30 @@ namespace MatrackSim.App
             while (serialRunning && serialPort != null)
             {
                 string line;
-                try { line = serialPort.ReadLine(); } catch { break; }        // closed / unplugged
+                try { line = serialPort.ReadLine(); }
+                catch (TimeoutException) { continue; }                        // idle board, not a problem
+                catch { break; }                                              // closed / unplugged
                 if (string.IsNullOrEmpty(line)) continue;
                 line = line.TrimEnd('\r');
                 PostToUi(() => OnSerialLine(line));                            // marshal to the sim/UI thread
             }
+            // Still "running" means nobody asked us to stop: the board was pulled out. Say so and turn
+            // the transport off, instead of leaving the status reading "ESP32 on COM3" with a dead thread
+            // behind it and every packet silently going nowhere.
+            if (serialRunning) PostToUi(OnSerialLost);
+        }
+
+        /// <summary>The board went away on its own (unplugged, or its USB bridge reset too hard).</summary>
+        private void OnSerialLost()
+        {
+            if (!serialRunning) return;
+            string port = Config.SerialPortName;
+            StopSerial();
+            Connected = false; Streaming = false;
+            Config.Link = SimConfig.Transport.Ble;                            // flip the toggle back for real
+            Raise(nameof(UseEsp32)); Raise(nameof(SignalSliderLabel));
+            Status = $"ESP32 unplugged ({port})"; StatusColorValue = StatusColor.Red;
+            Info($"✗ lost the ESP32 on {port} — plug it back in and turn ESP32 on again");
         }
 
         // Map ESP32 events onto the SAME state the BLE path drives (Connected/Streaming, command responder).
@@ -383,7 +423,32 @@ namespace MatrackSim.App
                 if (espForcedDrop && LinkDown) { OnCentralDisconnected(endOutage: false); Info("📵 phone link dropped (out of range) — stored packets recording until back in range"); }
                 else if (Connected || LinkDown || undeliveredStored.Count > 0) OnCentralDisconnected();
             }
-            else { Info(line); }                                              // #txpower ok / #status / banner
+            else if (line.Contains("tracker starting"))
+            {
+                // The board rebooted under us (RST, a power blip, a fresh flash). It came up with its
+                // own defaults, so the TX power and the advertising state we set are gone - a test would
+                // silently run at full power, or advertise in the middle of an out-of-range window.
+                Info("ESP32 rebooted — restoring TX power and advertising state");
+                SerialControl($"#txpower {Config.TxPowerDbm}");
+                SerialControl(LinkDown ? "#adv off" : "#adv on");
+                SerialControl("#status");                                      // and re-read the real name
+            }
+            else if (line.StartsWith("#status"))
+            {
+                // The board advertises ELD-MA:<last4 MAC>, not the bare ELD-MA we assumed. iOS
+                // manual-connect shows that exact string, so the status line and the footer have to
+                // say what the phone will actually see.
+                var m = System.Text.RegularExpressions.Regex.Match(line, @"name=(\S+)");
+                if (m.Success && m.Groups[1].Value != BoardAdvertisedName)
+                {
+                    BoardAdvertisedName = m.Groups[1].Value;
+                    Raise(nameof(AdvertisedName));
+                    Info($"ESP32 advertises as \"{BoardAdvertisedName}\"");
+                    if (!Connected && !LinkDown) Status = $"Advertising as {AdvertisedName} (ESP32)";
+                }
+                Info(line);
+            }
+            else { Info(line); }                                              // #txpower ok / banner
         }
 
         /// <summary>Send a local control command to the ESP32 (no-op unless the serial port is open).</summary>
@@ -517,12 +582,31 @@ namespace MatrackSim.App
             // A restart must look like a power cycle, not a factory reset. Carry the odometer, engine
             // hours, position and fuel across launches — see SimPersistedState for why the app cares.
             var saved = SimPersistedState.Load();
-            if (saved != null) engine.Restore(saved);
+            if (saved != null)
+            {
+                engine.Restore(saved);
+                // Setup the tester chose last time: a 17-character VIN is not worth re-typing every
+                // launch, and the board is rarely on a different port than it was five minutes ago.
+                if (!string.IsNullOrWhiteSpace(saved.Vin)) device.Vin = saved.Vin;
+                if (!string.IsNullOrWhiteSpace(saved.SerialPortName)) Config.SerialPortName = saved.SerialPortName;
+            }
             // The per-source offsets are config too. ApplyOdoSources re-syncs them every tick so live
             // slider edits take effect, but the ODOMETER SOURCES rows are read BEFORE the first tick -
             // without this every enabled source reads the bare odometer until the truck covers a mile.
             engine.OdoSourceOffsetMiles = OdoLadder.Offsets(Config.OdoSources);
             Mirror();
+        }
+
+        /// <summary>
+        /// Persist the session. The engine owns the telemetry half; the VIN and the chosen port live
+        /// out here, so they are stamped on before the write rather than lost on every launch.
+        /// </summary>
+        private void SaveState()
+        {
+            var st = engine.Persisted;
+            st.Vin = device.Vin;
+            st.SerialPortName = Config.SerialPortName;
+            st.Save();
         }
 
         // MARK: - Fault injection
@@ -823,7 +907,7 @@ namespace MatrackSim.App
                 return false;
             }
             engine.OdometerMiles = miles;
-            engine.Persisted.Save(); Mirror(); Info($"odometer set to {miles:F1} mi");
+            SaveState(); Mirror(); Info($"odometer set to {miles:F1} mi");
             return true;
         }
 
@@ -841,7 +925,7 @@ namespace MatrackSim.App
                 return false;
             }
             engine.EngineHours = hours;
-            engine.Persisted.Save(); Mirror(); Info($"engine hours set to {hours:F2} h");
+            SaveState(); Mirror(); Info($"engine hours set to {hours:F2} h");
             return true;
         }
 
@@ -850,7 +934,7 @@ namespace MatrackSim.App
         {
             if (tank1.HasValue) engine.FuelLevelPct = Math.Min(100, Math.Max(0, tank1.Value));
             if (tank2.HasValue) engine.FuelLevel2Pct = Math.Min(100, Math.Max(0, tank2.Value));
-            engine.Persisted.Save(); Mirror();
+            SaveState(); Mirror();
         }
 
         // MARK: - Manual controls
@@ -1553,7 +1637,7 @@ namespace MatrackSim.App
                 List<byte[]> toSendSerial;
                 lock (pending) { if (pending.Count == 0) return; toSendSerial = new List<byte[]>(pending); pending.Clear(); }
                 foreach (var frame in toSendSerial)
-                { lock (serialWriteGate) { try { sp.Write(Encoding.UTF8.GetString(frame) + "\n"); } catch { } } }   // 1 frame = 1 line = 1 BLE notify
+                { lock (serialWriteGate) { try { sp.Write(MTPacket.Latin1.GetString(frame) + "\n"); } catch { } } }   // 1 frame = 1 line = 1 BLE notify
                 return;
             }
             var ch = dataChar;
@@ -1670,7 +1754,7 @@ namespace MatrackSim.App
             ApplyOdoSources(dt);                                    // multi-source odometer + the customer's flip
             TickGps(dt);                                            // GPS receiver: lock / satellites / reported position
             stateSaveCountdown -= dt;                               // persist so a restart resumes, not resets
-            if (stateSaveCountdown <= 0) { stateSaveCountdown = 5; engine.Persisted.Save(); }
+            if (stateSaveCountdown <= 0) { stateSaveCountdown = 5; SaveState(); }
             Mirror();
             DetectLowFuel();                                        // raise the "open the Fuel App / refuel" prompt when low
 

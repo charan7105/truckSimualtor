@@ -33,6 +33,11 @@ namespace MatrackSim.SelfTest
             if (gpsFail != null) { Console.WriteLine("GPS unit: FAIL — " + gpsFail); allPass = false; }
             else { Console.WriteLine("GPS unit: PASS — locked/weak/no-fix (frozen, behind, scatter), auto, stored dump"); }
 
+            // 0a2) The ESP32 wire must carry the same BYTES as the BLE wire
+            var espFail = Esp32WireUnit();
+            if (espFail != null) { Console.WriteLine("ESP32 wire unit: FAIL — " + espFail); allPass = false; }
+            else { Console.WriteLine("ESP32 wire unit: PASS — Latin-1 keeps one byte per char, UTF-8 did not"); }
+
             // 0b) The watchdog must not run out while the truck is out of range
             var wdFail = WatchdogUnit();
             if (wdFail != null) { Console.WriteLine("Watchdog unit: FAIL — " + wdFail); allPass = false; }
@@ -877,6 +882,30 @@ namespace MatrackSim.SelfTest
                 e.Latitude = la; e.Longitude = lo;
                 e.Gps.Tick(e, 1);
             }
+        }
+
+        /// <summary>
+        /// The ESP32 transport writes each frame as a text LINE, so the text encoding decides the bytes
+        /// the board forwards. UTF-8 turns 0xFF into C3 BF - two bytes - so a fault packet carrying
+        /// filler reached the phone differently over ESP32 than over BLE. Latin-1 is 1:1.
+        /// </summary>
+        private static string Esp32WireUnit()
+        {
+            var e = new EngineState { IgnitionOn = true, SpeedMph = 60 };
+            // the same filler byte the odometer/VIN fillers use
+            byte[] frame = MTPacket.Frame(MTPacket.LivePosition(e))[0];
+            var withFiller = new List<byte>(frame) { 0xFF, 0x80, 0x7F };
+            byte[] probe = withFiller.ToArray();
+
+            byte[] overUtf8 = Encoding.UTF8.GetBytes(Encoding.UTF8.GetString(probe));
+            byte[] overLatin1 = MTPacket.Latin1.GetBytes(MTPacket.Latin1.GetString(probe));
+
+            if (overLatin1.Length != probe.Length) return "Latin-1 changed the length";
+            for (int i = 0; i < probe.Length; i++)
+                if (overLatin1[i] != probe[i]) return $"Latin-1 changed byte {i}: {probe[i]:X2} -> {overLatin1[i]:X2}";
+            // and prove the old path really was lossy, so this check cannot quietly stop testing anything
+            if (overUtf8.Length == probe.Length) return "UTF-8 was expected to corrupt 0xFF/0x80 but did not";
+            return null;
         }
 
         // MARK: deterministic config per cycle (varies coverage)

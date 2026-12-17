@@ -28,5 +28,8 @@
     <PackageReference Include="Microsoft.Web.WebView2" Version="1.0.2792.45" />
     <!-- USB-serial link to the ESP32 BLE advertiser (alternative transport to WinRT BLE). -->
     <PackageReference Include="System.IO.Ports" Version="8.0.0" />
+    <!-- Device names for the COM-port picker ("COM3 · Silicon Labs CP210x"): WMI knows which port is
+         the board, a bare COM number does not. -->
+    <PackageReference Include="System.Management" Version="8.0.0" />
   </ItemGroup>
 </Project>

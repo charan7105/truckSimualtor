@@ -207,6 +207,14 @@ namespace MatrackSim.Core
         public double FuelLevelPct { get; set; }
         public double FuelLevel2Pct { get; set; }
 
+        /// <summary>
+        /// The VIN a tester typed, and the ESP32 port they picked. Both are setup, not telemetry: losing
+        /// them on every launch means re-typing a 17-character VIN and re-finding the board before each
+        /// run. Empty means "never set", so a default build is unchanged.
+        /// </summary>
+        public string Vin { get; set; } = "";
+        public string SerialPortName { get; set; } = "";
+
         public static string FilePath => PathIn(null);
 
         /// <summary>

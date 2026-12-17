@@ -131,6 +131,12 @@ struct SimPersistedState: Codable {
     var fuelLevelPct: Double
     var fuelLevel2Pct: Double
 
+    /// The VIN a tester typed, and the ESP32 port they picked. Both are setup, not telemetry: losing
+    /// them on every launch means re-typing a 17-character VIN and re-finding the board before each
+    /// run. Optional so an older state file still decodes.
+    var vin: String?
+    var serialPortName: String?
+
     /// Where the live simulator keeps its state. `directory` exists so tests can point somewhere
     /// disposable — the self-test used to save and then DELETE this exact file, wiping a real
     /// session's odometer and reintroducing the rewind this type exists to prevent.

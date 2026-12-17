@@ -226,7 +226,12 @@ namespace MatrackSim.Core
         /// </summary>
         public static byte[] WireBytes(string s) => Latin1.GetBytes(s);
 
-        static readonly Encoding Latin1 = Encoding.GetEncoding(28591);   // ISO-8859-1
+        /// <summary>
+        /// Latin-1: one char == one byte. Public because the ESP32 transport writes each frame as a text
+        /// LINE, so this encoding decides the bytes the board forwards; UTF-8 turned a 0xFF filler into
+        /// C3 BF and the phone saw a different packet over ESP32 than it did over BLE.
+        /// </summary>
+        public static readonly Encoding Latin1 = Encoding.GetEncoding(28591);   // ISO-8859-1
 
         public static List<byte[]> Frame(string payload)
         {
