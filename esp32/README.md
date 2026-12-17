@@ -36,6 +36,28 @@ build** — `MatrackEldAdvertiser` has no `#drop` and the phone will stay connec
 Board settings for the C3: `ESP32C3 Dev Module`, partition **Huge APP**, USB CDC On Boot **Disabled**
 (CP210x boards). Its own notes: [`MatrackTrackerESP32/README.md`](MatrackTrackerESP32/README.md).
 
+## Testing the board paths with no board
+
+`fake_esp32.py` stands in for the ESP32 on a pseudo-terminal, so reset, unplug and the name the board
+reports can be exercised without hardware:
+
+```
+python3 esp32/fake_esp32.py .build/debug/MatrackTruckSim      # macOS
+```
+
+It opens a pty, launches the sim with `serial=<device>`, then plays the board's boot line, a `#status`
+reply and finally an unplug. Run 18 Dec 2026:
+
+```
+1) on open, the app asked: ['#txpower 9', '#status']
+2) after a board reset, the app sent: ['#txpower 9', '#adv on', '#status']
+   ESP32 advertises as "ELD-MA:1A2B"
+   ✗ lost the ESP32 on /dev/ttys000 — plug it back in and turn ESP32 on again
+```
+
+What it does NOT cover: real USB enumeration, the Windows device-name lookup (A6, WMI), and whether
+the phone likes the bytes. Those still need the board.
+
 ## Sandeep's open list — status (18 Dec 2026)
 
 | | Was | Now |

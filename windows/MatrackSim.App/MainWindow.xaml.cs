@@ -88,6 +88,20 @@ namespace MatrackSim.App
                 };
             }
 
+            // `serial=COM3` opens the ESP32 transport on that device at launch. The board paths (reset,
+            // unplug, the name it reports) otherwise need hardware in hand to exercise at all; with this
+            // a stand-in board on a virtual port can drive the whole path. See esp32/fake_esp32.py.
+            var serialArg = Array.Find(cliArgs, a2 => a2.StartsWith("serial=", StringComparison.Ordinal));
+            if (serialArg != null)
+            {
+                Loaded += (s, e) =>
+                {
+                    Sim.SkipStartup();
+                    Sim.Config.SerialPortName = serialArg.Substring("serial=".Length);
+                    Sim.SwitchTransport(SimConfig.Transport.Esp32Serial);
+                };
+            }
+
             // `demo` arg: skip the ignition sweep, load a random route and drive it — mirrors ContentView.onAppear.
             if (Environment.GetCommandLineArgs().Length > 1 && Environment.GetCommandLineArgs()[1] == "demo")
             {

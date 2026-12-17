@@ -95,6 +95,14 @@ struct ContentView: View {
                 sim.setEngine(true)
                 sim.setSpeed(60)
             }
+            // `serial=/dev/ttys004` opens the ESP32 transport on that device at launch. The board paths
+            // (reset, unplug, the name it reports) otherwise need hardware in hand to exercise at all;
+            // with this a pseudo-terminal can stand in for the board and the whole path runs for real.
+            if let arg = ProcessInfo.processInfo.arguments.first(where: { $0.hasPrefix("serial=") }) {
+                sim.skipStartup()
+                sim.config.serialPortName = String(arg.dropFirst("serial=".count))
+                sim.switchTransport(.esp32Serial)
+            }
                         // `tab=stored` etc. opens the inspector on a given tab at launch. Same purpose as `dash`:
             // capturing each panel for the manual without clicking, so documentation screenshots are
             // reproducible instead of depending on someone driving the mouse.
