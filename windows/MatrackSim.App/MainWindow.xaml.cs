@@ -72,6 +72,11 @@ namespace MatrackSim.App
                     var top = OdoSourcesHeader.TransformToAncestor(FaultScroller)
                                               .Transform(new System.Windows.Point(0, 0)).Y;
                     FaultScroller.ScrollToVerticalOffset(FaultScroller.VerticalOffset + top - 8);
+                    FaultScroller.UpdateLayout();
+                    // Say what actually happened, so a render that shows the wrong part of the panel
+                    // can be diagnosed from the CI log instead of by guessing at the picture.
+                    Console.WriteLine($"[shot] odo header at {top:0} in a {FaultScroller.ScrollableHeight:0}-tall scroll, "
+                                      + $"offset now {FaultScroller.VerticalOffset:0}, viewport {FaultScroller.ViewportHeight:0}");
                     await Dispatcher.Yield(DispatcherPriority.ContextIdle);
                     await System.Threading.Tasks.Task.Delay(1200);          // let the gauges and bindings settle
                     SaveWindowPng(cliArgs[2]);
