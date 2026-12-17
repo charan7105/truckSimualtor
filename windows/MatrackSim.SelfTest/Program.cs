@@ -932,6 +932,41 @@ namespace MatrackSim.SelfTest
 
             // 3) frames of one packet must stay contiguous and in order on the wire
             var e = new EngineState { IgnitionOn = true, SpeedMph = 60 };
+            // Reproduce the bug first, so this proves the fix instead of assuming it. Reassemble exactly
+            // as the app does (BleClass.processMultiPartPacketImproved): current == 0 wipes the buffer,
+            // total - 1 == current completes it.
+            Func<List<byte[]>, string> reassemble = wire =>
+            {
+                string buf = ""; int left = 0; string done = null;
+                foreach (var f in wire)
+                {
+                    string t = MTPacket.Latin1.GetString(f);
+                    int total = Convert.ToInt32(t.Substring(1, 1), 16), cur = Convert.ToInt32(t.Substring(2, 1), 16);
+                    if (cur == 0) { buf = ""; left = total; }
+                    buf += t.Substring(4);
+                    left--;
+                    if (total - 1 == cur && buf.EndsWith("$$", StringComparison.Ordinal) && left == 0) done = buf;
+                }
+                return done;
+            };
+            var pA = MTPacket.LivePosition(e);
+            var pB = MTPacket.Version(new DeviceInfo());
+            var fA = MTPacket.Frame(pA); var fB = MTPacket.Frame(pB);
+            if (fA.Count < 2 || fB.Count < 2) return "need multi-frame packets to test interleaving";
+            // contiguous, the way the send chain delivers them now
+            var ordered = new List<byte[]>(); ordered.AddRange(fA); ordered.AddRange(fB);
+            if (reassemble(ordered) != pB + "$$") return "contiguous frames must reassemble whole, got " + (reassemble(ordered) ?? "nothing");
+            // interleaved, the way two overlapping delayed tasks used to deliver them
+            var mixed = new List<byte[]>();
+            for (int i = 0; i < Math.Max(fA.Count, fB.Count); i++)
+            {
+                if (i < fA.Count) mixed.Add(fA[i]);
+                if (i < fB.Count) mixed.Add(fB[i]);
+            }
+            string got = reassemble(mixed);
+            if (got == pA + "$$" || got == pB + "$$")
+                return "interleaving was expected to corrupt the packet but did not - this check proves nothing";
+
             var a1 = MTPacket.Frame(MTPacket.LivePosition(e));
             var a2 = MTPacket.Frame(MTPacket.Version(new DeviceInfo()));
             if (a1.Count < 1 || a2.Count < 1) return "no frames";

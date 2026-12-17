@@ -928,6 +928,38 @@ enum SelfTest {
         // BleClass.processMultiPartPacketImproved wipes its buffer on current == 0 and completes on
         // total - 1 == current - which is also why an interleaved chunk destroys BOTH packets.
         let e = EngineState(); e.ignitionOn = true; e.speedMph = 60
+        // Reproduce the bug first, so this proves the fix instead of assuming it. Reassemble exactly as
+        // the app does (BleClass.processMultiPartPacketImproved): current == 0 wipes the buffer,
+        // total - 1 == current completes it.
+        func reassemble(_ wire: [[UInt8]]) -> String? {
+            var buf = "", left = 0; var done: String? = nil
+            for f in wire {
+                let t = String(f.map { Character(UnicodeScalar($0)) })
+                let c = Array(t)
+                guard let total = Int(String(c[1]), radix: 16), let cur = Int(String(c[2]), radix: 16) else { continue }
+                if cur == 0 { buf = ""; left = total }
+                buf += String(t.dropFirst(4))
+                left -= 1
+                if total - 1 == cur && buf.hasSuffix("$$") && left == 0 { done = buf }
+            }
+            return done
+        }
+        let pA = MTPacket.livePosition(e), pB = MTPacket.version(DeviceInfo())
+        let fA = MTPacket.frame(pA).map { Array($0) }, fB = MTPacket.frame(pB).map { Array($0) }
+        if fA.count < 2 || fB.count < 2 { return "need multi-frame packets to test interleaving" }
+        // contiguous, the way the send chain delivers them now
+        if reassemble(fA + fB) != pB + "$$" { return "contiguous frames must reassemble whole, got \(reassemble(fA + fB) ?? "nothing")" }
+        // interleaved, the way two overlapping delayed sends used to deliver them
+        var mixed: [[UInt8]] = []
+        for i in 0 ..< max(fA.count, fB.count) {
+            if i < fA.count { mixed.append(fA[i]) }
+            if i < fB.count { mixed.append(fB[i]) }
+        }
+        let got = reassemble(mixed)
+        if got == pA + "$$" || got == pB + "$$" {
+            return "interleaving was expected to corrupt the packet but did not - this check proves nothing"
+        }
+
         for set in [MTPacket.frame(MTPacket.livePosition(e)), MTPacket.frame(MTPacket.version(DeviceInfo()))] {
             if set.isEmpty { return "no frames" }
             for (i, f) in set.enumerated() {
