@@ -17,6 +17,20 @@ namespace MatrackSim.Core
         /// </summary>
         public static bool WatchdogExpired(bool streaming, bool linkDown, double secondsSinceWatchdog) =>
             streaming && !linkDown && secondsSinceWatchdog > WatchdogTimeoutSec;
+
+        /// <summary>
+        /// Ack-gated cadence holds the next packet until the app's $ACK - but a LOST ack must not stall
+        /// the stream for ever, or a dropped frame deadlocks the replay. After 3 intervals, go anyway.
+        /// </summary>
+        public static bool AckReady(bool ackGated, bool awaitingAck, double secondsSinceAck, double packetIntervalSec) =>
+            !ackGated || !awaitingAck || secondsSinceAck > packetIntervalSec * 3;
+
+        /// <summary>
+        /// Whether live telemetry may go out. A stored dump owns the stream while it runs: a live packet
+        /// mixed into a replay is read by the app as part of the backlog, at the wrong time.
+        /// </summary>
+        public static bool LiveSendAllowed(bool streaming, bool linkDown, bool dumpRunning) =>
+            streaming && !linkDown && !dumpRunning;
     }
 
     /// <summary>

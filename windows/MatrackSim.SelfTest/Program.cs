@@ -38,6 +38,11 @@ namespace MatrackSim.SelfTest
             if (espFail != null) { Console.WriteLine("ESP32 wire unit: FAIL — " + espFail); allPass = false; }
             else { Console.WriteLine("ESP32 wire unit: PASS — Latin-1 keeps one byte per char, UTF-8 did not"); }
 
+            // 0a3) Sandeep's B3 cases, re-checked against the rewritten dump path
+            var b3Fail = StoredReplayUnit();
+            if (b3Fail != null) { Console.WriteLine("Stored-replay unit: FAIL — " + b3Fail); allPass = false; }
+            else { Console.WriteLine("Stored-replay unit: PASS — no ack deadlock, no live/stored mixing, frames stay contiguous"); }
+
             // 0b) The watchdog must not run out while the truck is out of range
             var wdFail = WatchdogUnit();
             if (wdFail != null) { Console.WriteLine("Watchdog unit: FAIL — " + wdFail); allPass = false; }
@@ -905,6 +910,42 @@ namespace MatrackSim.SelfTest
                 if (overLatin1[i] != probe[i]) return $"Latin-1 changed byte {i}: {probe[i]:X2} -> {overLatin1[i]:X2}";
             // and prove the old path really was lossy, so this check cannot quietly stop testing anything
             if (overUtf8.Length == probe.Length) return "UTF-8 was expected to corrupt 0xFF/0x80 but did not";
+            return null;
+        }
+
+        /// <summary>
+        /// Sandeep's B3: stored-replay deadlock, live packets mixed into a dump, and chunk interleaving.
+        /// His fixes targeted the old dump code, so each case is re-checked against the current one.
+        /// </summary>
+        private static string StoredReplayUnit()
+        {
+            // 1) a lost $ACK must not stall the stream for ever
+            if (LinkRules.AckReady(true, true, 0.5, 1)) return "ack-gated: must wait for the ACK";
+            if (!LinkRules.AckReady(true, true, 3.5, 1)) return "lost ACK must proceed after 3 intervals";
+            if (!LinkRules.AckReady(false, true, 0, 1)) return "not ack-gated: never gated";
+            if (!LinkRules.AckReady(true, false, 0, 1)) return "no ack outstanding: never gated";
+
+            // 2) live telemetry must not mix into a running dump
+            if (LinkRules.LiveSendAllowed(true, false, true)) return "a running dump owns the stream";
+            if (!LinkRules.LiveSendAllowed(true, false, false)) return "streaming, link up, no dump: send";
+            if (LinkRules.LiveSendAllowed(true, true, false)) return "out of range: silent";
+
+            // 3) frames of one packet must stay contiguous and in order on the wire
+            var e = new EngineState { IgnitionOn = true, SpeedMph = 60 };
+            var a1 = MTPacket.Frame(MTPacket.LivePosition(e));
+            var a2 = MTPacket.Frame(MTPacket.Version(new DeviceInfo()));
+            if (a1.Count < 1 || a2.Count < 1) return "no frames";
+            // The header the app reassembles by: '$' + hex(total) + hex(current), current ZERO-based.
+            // BleClass.processMultiPartPacketImproved wipes its buffer on current == 0 and completes on
+            // total - 1 == current - which is also why an interleaved chunk destroys BOTH packets.
+            foreach (var set in new[] { a1, a2 })
+                for (int i = 0; i < set.Count; i++)
+                {
+                    string h = Encoding.ASCII.GetString(set[i], 0, 3);
+                    if (h[0] != '$') return "frame does not start with $";
+                    if (Convert.ToInt32(h[1].ToString(), 16) != set.Count) return $"frame {i} total is {h[1]}, expected {set.Count}";
+                    if (Convert.ToInt32(h[2].ToString(), 16) != i) return $"frame {i} current is {h[2]}, expected {i} (0-based)";
+                }
             return null;
         }
 

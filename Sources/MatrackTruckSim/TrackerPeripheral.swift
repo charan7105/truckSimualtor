@@ -118,6 +118,9 @@ final class SimController: NSObject, ObservableObject, CBPeripheralManagerDelega
     private var lastDataPayload: String?       // F1: last live packet — re-emitted if the app NAKs ($ERR)
     private var awaitingAck = false            // F1: between a live packet and its $ACK (only when ackGatedCadence)
     private var awaitingAckSince: Date?
+    /// Delayed sends get non-decreasing due times, so a weak signal jitters the latency without
+    /// reordering packets. Mirrors nextSendAt in the C# build.
+    private var nextSendAt = Date.distantPast
     private let serialWriteGate = NSLock()     // one line per frame: writes must not interleave
     private var espForcedDrop = false          // we sent "#drop" — the "#disconnected" that follows is ours, not the app's
     private var lastWatchdog = Date()          // app sends $wdg every ~20s; a real tracker stops streaming if it stops
@@ -1342,8 +1345,16 @@ final class SimController: NSObject, ObservableObject, CBPeripheralManagerDelega
         let chunks = MTPacket.frame(payload)
         let send = { [weak self] in chunks.forEach { self?.queue($0) } }
         if config.extraDelayMs > 0 {
+            // Each packet got its own random delay, so a later packet could be scheduled BEFORE an
+            // earlier one and the app saw them out of order. A real BLE link adds latency, it does not
+            // reorder: the link layer retransmits in order. Give each send an absolute due time that
+            // never goes backwards - the delay still jitters, the order holds. Deliberate reordering
+            // stays where it belongs, behind outOfOrderPct. (The C# build also interleaved the frames
+            // themselves; on the main queue each send is already atomic.)
             let d = Double.random(in: 0...config.extraDelayMs) / 1000
-            DispatchQueue.main.asyncAfter(deadline: .now() + d, execute: send)
+            let at = max(Date().addingTimeInterval(d), nextSendAt)
+            nextSendAt = at
+            DispatchQueue.main.asyncAfter(deadline: .now() + max(0, at.timeIntervalSinceNow), execute: send)
         } else { send() }
         // Duplicate
         if Double.random(in: 0...100) < config.duplicatePct {
@@ -1477,9 +1488,11 @@ final class SimController: NSObject, ObservableObject, CBPeripheralManagerDelega
         sinceLastPacket += dt
         // F1: when ack-gated, hold the next packet until the app's $ACK — but never stall forever
         // (a lost ACK proceeds after 3 intervals), so the stream is robust if the app misses one.
-        let ackReady = !config.ackGatedCadence || !awaitingAck
-            || (awaitingAckSince.map { Date().timeIntervalSince($0) > config.packetIntervalSec * 3 } ?? true)
-        if streaming && !linkDown && ackReady && sinceLastPacket >= config.packetIntervalSec {   // linkDown = out of range → silent
+        let ackReady = LinkRules.ackReady(ackGated: config.ackGatedCadence, awaitingAck: awaitingAck,
+                                          secondsSinceAck: awaitingAckSince.map { Date().timeIntervalSince($0) } ?? .greatestFiniteMagnitude,
+                                          packetIntervalSec: config.packetIntervalSec)
+        if LinkRules.liveSendAllowed(streaming: streaming, linkDown: linkDown, dumpRunning: runningDump != nil)
+            && ackReady && sinceLastPacket >= config.packetIntervalSec {   // linkDown = out of range → silent
             sinceLastPacket = 0
             if lastIgnitionSent != engine.ignitionOn { sendReliable(MTPacket.ignition(engine, on: engine.ignitionOn)); lastIgnitionSent = engine.ignitionOn }
             // Fault injection: timeSkewSec shifts the clock the app sees in fields 10/11.

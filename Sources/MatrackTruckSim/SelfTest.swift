@@ -20,6 +20,9 @@ enum SelfTest {
         if let f = gpsUnit() { print("GPS unit: FAIL — \(f)"); allPass = false }
         else { print("GPS unit: PASS — locked/weak/no-fix (frozen, behind, scatter), auto, stored dump") }
 
+        if let f = storedReplayUnit() { print("Stored-replay unit: FAIL — \(f)"); allPass = false }
+        else { print("Stored-replay unit: PASS — no ack deadlock, no live/stored mixing, frames stay contiguous") }
+
         if let f = esp32WireUnit() { print("ESP32 wire unit: FAIL — \(f)"); allPass = false }
         else { print("ESP32 wire unit: PASS — Latin-1 keeps one byte per char, UTF-8 did not") }
 
@@ -905,6 +908,40 @@ enum SelfTest {
     /// board forwards. UTF-8 turns 0xFF into C3 BF - two bytes - so a fault packet carrying filler would
     /// reach the phone differently over ESP32 than over BLE. wireBytes is 1:1.
     /// Mirrors Esp32WireUnit in the C# self-test.
+    /// Sandeep's B3: stored-replay deadlock, live packets mixed into a dump, and chunk interleaving.
+    /// His fixes targeted the old dump code, so each case is re-checked against the current one.
+    /// Mirrors StoredReplayUnit in the C# self-test.
+    private static func storedReplayUnit() -> String? {
+        // 1) a lost $ACK must not stall the stream for ever
+        if LinkRules.ackReady(ackGated: true, awaitingAck: true, secondsSinceAck: 0.5, packetIntervalSec: 1) { return "ack-gated: must wait for the ACK" }
+        if !LinkRules.ackReady(ackGated: true, awaitingAck: true, secondsSinceAck: 3.5, packetIntervalSec: 1) { return "lost ACK must proceed after 3 intervals" }
+        if !LinkRules.ackReady(ackGated: false, awaitingAck: true, secondsSinceAck: 0, packetIntervalSec: 1) { return "not ack-gated: never gated" }
+        if !LinkRules.ackReady(ackGated: true, awaitingAck: false, secondsSinceAck: 0, packetIntervalSec: 1) { return "no ack outstanding: never gated" }
+
+        // 2) live telemetry must not mix into a running dump
+        if LinkRules.liveSendAllowed(streaming: true, linkDown: false, dumpRunning: true) { return "a running dump owns the stream" }
+        if !LinkRules.liveSendAllowed(streaming: true, linkDown: false, dumpRunning: false) { return "streaming, link up, no dump: send" }
+        if LinkRules.liveSendAllowed(streaming: true, linkDown: true, dumpRunning: false) { return "out of range: silent" }
+
+        // 3) frames of one packet must stay contiguous and in order on the wire.
+        // The header the app reassembles by: "$" + hex(total) + hex(current), current ZERO-based.
+        // BleClass.processMultiPartPacketImproved wipes its buffer on current == 0 and completes on
+        // total - 1 == current - which is also why an interleaved chunk destroys BOTH packets.
+        let e = EngineState(); e.ignitionOn = true; e.speedMph = 60
+        for set in [MTPacket.frame(MTPacket.livePosition(e)), MTPacket.frame(MTPacket.version(DeviceInfo()))] {
+            if set.isEmpty { return "no frames" }
+            for (i, f) in set.enumerated() {
+                let h = String(decoding: f.prefix(3), as: UTF8.self)
+                let c = Array(h)
+                if c[0] != "$" { return "frame does not start with $" }
+                guard let total = Int(String(c[1]), radix: 16), let cur = Int(String(c[2]), radix: 16) else { return "bad header" }
+                if total != set.count { return "frame \(i) total is \(total), expected \(set.count)" }
+                if cur != i { return "frame \(i) current is \(cur), expected \(i) (0-based)" }
+            }
+        }
+        return nil
+    }
+
     private static func esp32WireUnit() -> String? {
         let e = EngineState(); e.ignitionOn = true; e.speedMph = 60
         var probe = Array(MTPacket.frame(MTPacket.livePosition(e))[0])

@@ -305,6 +305,12 @@ namespace MatrackSim.App
         // Frames go out from the packet timers while SerialControl can fire from the UI thread. One
         // line per frame is the board's whole protocol, so two unsynchronised writes can interleave
         // and hand it a frame spliced into a command.
+        // Delayed sends run as one chain with non-decreasing due times, so a weak signal jitters the
+        // latency without ever interleaving one packet's frames with another's.
+        private readonly object sendChainGate = new object();
+        private Task sendChain = Task.CompletedTask;
+        private DateTime nextSendAt = DateTime.MinValue;
+
         private readonly object serialWriteGate = new object();
         private bool espForcedDrop;                 // we sent "#drop" — the "#disconnected" that follows is ours, not the app's
 
@@ -1612,9 +1618,28 @@ namespace MatrackSim.App
             Action send = () => { foreach (var c in chunks) Queue(c); };
             if (Config.ExtraDelayMs > 0)
             {
+                // Each packet used to get its own Task with its own random delay. Two of them overlapped
+                // on the thread pool, so the per-chunk Queue() calls INTERLEAVED: the app reassembles by
+                // the frame header, and chunks of two packets arriving mixed reassemble into garbage.
+                // A weaker signal made it likelier - the opposite of what the slider should do.
+                //
+                // A real BLE link adds latency, it does not reorder: the link layer retransmits in order.
+                // So chain the sends, and give each an absolute due time that never goes backwards - the
+                // delay still jitters, but frames stay contiguous and packets keep their order. Deliberate
+                // reordering stays where it belongs, behind OutOfOrderPct.
                 double d = RandRange(0, Config.ExtraDelayMs) / 1000;
-                // Swift: DispatchQueue.main.asyncAfter — defer the send by a random fraction of a tick.
-                _ = Task.Run(async () => { await Task.Delay((int)(d * 1000)); send(); });
+                lock (sendChainGate)
+                {
+                    var at = DateTime.UtcNow.AddSeconds(d);
+                    if (at < nextSendAt) at = nextSendAt;
+                    nextSendAt = at;
+                    sendChain = sendChain.ContinueWith(_ =>
+                    {
+                        var wait = at - DateTime.UtcNow;
+                        if (wait > TimeSpan.Zero) System.Threading.Thread.Sleep(wait);
+                        send();
+                    }, TaskScheduler.Default);
+                }
             }
             else { send(); }
             // Duplicate
@@ -1793,9 +1818,11 @@ namespace MatrackSim.App
             sinceLastPacket += dt;
             // F1: when ack-gated, hold the next packet until the app's $ACK — but never stall forever
             // (a lost ACK proceeds after 3 intervals), so the stream is robust if the app misses one.
-            bool ackReady = !Config.AckGatedCadence || !awaitingAck
-                || (awaitingAckSince.HasValue && (DateTime.UtcNow - awaitingAckSince.Value).TotalSeconds > Config.PacketIntervalSec * 3);
-            if (Streaming && !LinkDown && ackReady && sinceLastPacket >= Config.PacketIntervalSec)   // linkDown = out of range → silent
+            bool ackReady = LinkRules.AckReady(Config.AckGatedCadence, awaitingAck,
+                awaitingAckSince.HasValue ? (DateTime.UtcNow - awaitingAckSince.Value).TotalSeconds : double.MaxValue,
+                Config.PacketIntervalSec);
+            if (LinkRules.LiveSendAllowed(Streaming, LinkDown, runningDump != null)
+                && ackReady && sinceLastPacket >= Config.PacketIntervalSec)   // linkDown = out of range → silent
             {
                 sinceLastPacket = 0;
                 if (lastIgnitionSent != engine.IgnitionOn) { SendReliable(MTPacket.Ignition(engine, engine.IgnitionOn)); lastIgnitionSent = engine.IgnitionOn; }

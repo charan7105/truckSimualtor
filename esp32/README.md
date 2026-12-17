@@ -72,8 +72,23 @@ the phone likes the bytes. Those still need the board.
 | A8 | status/footer said `ELD-MA` | the name from `#status`, e.g. `ELD-MA:1A2B` |
 | B4 | VIN lost on every launch | VIN and port persisted |
 
-B3 and B6 are deliberately left: they target the old stored-dump code, which has since been
-rewritten, so they need re-checking case by case rather than porting.
+**B3** was re-checked case by case against the rewritten dump code (18 Dec 2026), as he asked:
+
+| Case | Current code |
+|---|---|
+| stored-replay deadlock | already safe - the ack gate gives up after 3 intervals and the dump pump is timer-driven, so a lost `$ACK` cannot stall it |
+| live mixed into a dump | already safe - live telemetry is suppressed while a dump owns the stream |
+| chunk interleaving | **was still broken.** Fixed. |
+
+The interleaving one survived the rewrite because the rewrite was about the dump, not the latency
+path: with a weak signal every packet got its own delayed task, two overlapped, and their frames
+went out mixed. The app wipes its reassembly buffer whenever it sees `current == 0`
+(`BleClass.processMultiPartPacketImproved`), so an interleaved chunk destroyed BOTH packets - and a
+weaker signal made it likelier, the opposite of what the slider should do.
+
+**B6** cannot be done here: the nine fixes live in `ESP32_BRIDGE_CHANGES.md` and
+`porting/MatrackSim-changes.patch`, which the merge report names but the zip does not contain.
+Asked Sandeep for them.
 
 ## Status
 **Scaffold only — not yet wired to the desktop app, untested (no hardware yet).** The firmware is complete;

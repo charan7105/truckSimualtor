@@ -339,4 +339,16 @@ enum LinkRules {
     static func watchdogExpired(streaming: Bool, linkDown: Bool, secondsSinceWatchdog: Double) -> Bool {
         streaming && !linkDown && secondsSinceWatchdog > watchdogTimeoutSec
     }
+
+    /// Ack-gated cadence holds the next packet until the app's $ACK - but a LOST ack must not stall the
+    /// stream for ever, or a dropped frame deadlocks the replay. After 3 intervals, go anyway.
+    static func ackReady(ackGated: Bool, awaitingAck: Bool, secondsSinceAck: Double, packetIntervalSec: Double) -> Bool {
+        !ackGated || !awaitingAck || secondsSinceAck > packetIntervalSec * 3
+    }
+
+    /// Whether live telemetry may go out. A stored dump owns the stream while it runs: a live packet
+    /// mixed into a replay is read by the app as part of the backlog, at the wrong time.
+    static func liveSendAllowed(streaming: Bool, linkDown: Bool, dumpRunning: Bool) -> Bool {
+        streaming && !linkDown && !dumpRunning
+    }
 }
