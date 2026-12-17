@@ -292,6 +292,8 @@ namespace MatrackSim.App
         private double violationHoldSec;            // F3: remaining seconds of the active violation
         private bool violationIsIdle;               // F3: alternate speeding ↔ idle
 
+        private bool espForcedDrop;                 // we sent "#drop" — the "#disconnected" that follows is ours, not the app's
+
         // BLE bookkeeping: WinRT reports connected centrals via SubscribedClients, not a single bool.
         private int subscriberCount;
 
@@ -370,7 +372,13 @@ namespace MatrackSim.App
             else if (line.StartsWith("#connected") || line.StartsWith("#subscribed"))
             { Connected = true; Status = "Device connected (ESP32)"; StatusColorValue = StatusColor.Green; Info("✓ ELD app connected via ESP32"); }
             else if (line.StartsWith("#disconnected"))
-            { Connected = false; Streaming = false; heldPacket = null; lock (pending) pending.Clear(); Status = $"Advertising as {AdvertisedName} (ESP32)"; StatusColorValue = StatusColor.Amber; Info("ELD app disconnected"); }
+            {
+                // Same cleanup as the BLE path. But if WE dropped the link ("#drop" = out of range), the
+                // outage must keep running until ResumeLink, exactly as the WinRT path ignores its own
+                // teardown: otherwise our own drop would end the very outage it was asked to produce.
+                if (espForcedDrop && LinkDown) { OnCentralDisconnected(endOutage: false); Info("📵 phone link dropped (out of range) — stored packets recording until back in range"); }
+                else if (Connected || LinkDown || undeliveredStored.Count > 0) OnCentralDisconnected();
+            }
             else { Info(line); }                                              // #txpower ok / #status / banner
         }
 
@@ -1001,12 +1009,15 @@ namespace MatrackSim.App
             preDropSignalPct = Config.SignalPct >= 1 ? Config.SignalPct : 100;   // remember weak level to restore on return
             LinkDown = true;
             Config.SignalPct = 0;
-            // ESP32 mode: real out-of-range = not discoverable at all, so stop the board advertising too
-            // (the board keeps its BLE identity, so the phone reconnects fine on #adv on — the Windows
-            // identity concern below only applies to the built-in WinRT provider).
-            SerialControl("#adv off");
             Status = $"OUT OF RANGE — silent {(int)seconds}s"; StatusColorValue = StatusColor.Red;
             bool disconnects = seconds >= Config.AppDisconnectsAfterSec;
+            // ESP32 mode: a real out-of-range truck is not discoverable at all. A LONG outage cuts the
+            // link now ("#drop") and keeps the board invisible until ResumeLink's "#adv on" - which is
+            // what the phone actually sees. A short one stays a silent stall ("#adv off", link kept), so
+            // the "the app must NOT disconnect under 75 s" demo still works.
+            // (Was "#adv off" either way: the phone stayed connected and only gave up on its own timeout.)
+            if (disconnects) { espForcedDrop = true; SerialControl("#drop"); }
+            else SerialControl("#adv off");
             Info($"📵 out of range: telemetry suppressed for {(int)seconds}s — " + (disconnects
                 ? "long enough for the app to drop and reconnect"
                 : $"a stall demo; the app will NOT disconnect under {(int)Config.AppDisconnectsAfterSec}s"));
@@ -1029,7 +1040,8 @@ namespace MatrackSim.App
             Status = "OUT OF RANGE — link dropped"; StatusColorValue = StatusColor.Red;
             Info("⛔️ forced disconnect — link torn down (app sees a real disconnect)");
             DropEndsAt = DateTime.UtcNow.AddSeconds(Math.Max(1, seconds));
-            SerialControl("#adv off");   // ESP32 mode: stop advertising so the phone truly loses the device
+            espForcedDrop = true;
+            SerialControl("#drop");      // ESP32 mode: drop the phone NOW and stop advertising (was "#adv off": the link stayed up)
             TeardownBLE();               // BLE mode: drop the GATT provider (no-op in ESP32 mode)
             dropTimer?.Dispose();
             dropTimer = new Timer(_ => ResumeLink(), null, (long)(Math.Max(1, seconds) * 1000), Timeout.Infinite);
@@ -1073,6 +1085,7 @@ namespace MatrackSim.App
             Config.ExtraDelayMs = LatencyMsFor(Config.SignalPct); Config.PacketLossPct = 0;
             if (Config.Link == SimConfig.Transport.Esp32Serial)               // ESP32: just re-advertise on the board, don't reopen the port
             {
+                espForcedDrop = false;
                 SerialControl("#adv on");                                      // recover if a forced disconnect stopped advertising
                 Info("📶 back in range — telemetry resumes");
                 if (Connected && Streaming) { Status = "Connected · streaming"; StatusColorValue = StatusColor.Green; }
@@ -2037,25 +2050,38 @@ namespace MatrackSim.App
             }
             else if (count == 0)   // last central unsubscribed → disconnected
             {
-                // A drop mid-dump must NOT lose the drive: restore whatever was handed to the dump but
-                // never confirmed, so the next readstr can deliver it again. Flash is only erased once read.
-                if (undeliveredStored.Count > 0)
-                {
-                    var restored = new List<Emitted>(undeliveredStored);
-                    restored.AddRange(pendingStored);
-                    pendingStored = restored;
-                    undeliveredStored = new List<Emitted>();
-                    lock (scenarioGate) { scenarioQueue.Clear(); }
-                    scenarioTimer?.Dispose(); scenarioTimer = null; runningDump = null;
-                    Info($"↩︎ link dropped mid-dump — {pendingStored.Count} stored packets kept for the next readstr");
-                }
-                Connected = false; Streaming = false; heldPacket = null; pending.Clear();   // drop stale out-of-order hold + unsent chunks
-                awaitingAck = false; awaitingAckSince = null;                               // F1: clear ack-gate so reconnect streams cleanly
-                if (runningDump != null) StopDump();             // a disconnect mid-dump clears it so live streaming resumes on reconnect
-                dropTimer?.Dispose(); dropTimer = null; LinkDown = false; DropEndsAt = null;   // out-of-range ends when the link actually drops → reconnect resumes streaming
-                Status = $"Advertising as {AdvertisedName}"; StatusColorValue = StatusColor.Amber;
-                Info("Device disconnected");
+                OnCentralDisconnected();
             }
+        }
+
+        /// <summary>
+        /// The app's link is gone. Shared by the WinRT path (SubscribedClients → 0) and the ESP32 path
+        /// ("#disconnected"), so both transports clean up identically: a mid-dump backlog is kept for the
+        /// next readstr, the ack-gate is cleared, and an out-of-range window ends because the link really
+        /// dropped — the board/PC advertises again and the reconnect's readstr gets the stored packets.
+        /// </summary>
+        private void OnCentralDisconnected(bool endOutage = true)
+        {
+            // A drop mid-dump must NOT lose the drive: restore whatever was handed to the dump but
+            // never confirmed, so the next readstr can deliver it again. Flash is only erased once read.
+            if (undeliveredStored.Count > 0)
+            {
+                var restored = new List<Emitted>(undeliveredStored);
+                restored.AddRange(pendingStored);
+                pendingStored = restored;
+                undeliveredStored = new List<Emitted>();
+                lock (scenarioGate) { scenarioQueue.Clear(); }
+                scenarioTimer?.Dispose(); scenarioTimer = null; runningDump = null;
+                Info($"↩︎ link dropped mid-dump — {pendingStored.Count} stored packets kept for the next readstr");
+            }
+            Connected = false; Streaming = false; heldPacket = null; lock (pending) pending.Clear();   // drop stale out-of-order hold + unsent chunks
+            awaitingAck = false; awaitingAckSince = null;                               // F1: clear ack-gate so reconnect streams cleanly
+            if (runningDump != null) StopDump();             // a disconnect mid-dump clears it so live streaming resumes on reconnect
+            if (!endOutage) return;                          // our own "#drop": the outage runs on until ResumeLink
+            dropTimer?.Dispose(); dropTimer = null; LinkDown = false; DropEndsAt = null;   // out-of-range ends when the link actually drops → reconnect resumes streaming
+            bool esp = Config.Link == SimConfig.Transport.Esp32Serial;
+            Status = $"Advertising as {AdvertisedName}{(esp ? " (ESP32)" : "")}"; StatusColorValue = StatusColor.Amber;
+            Info(esp ? "ELD app disconnected (ESP32 re-advertises; stored packets go out on the next readstr)" : "Device disconnected");
         }
     }
 }

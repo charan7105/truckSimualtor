@@ -16,6 +16,26 @@ those limits, so it's the bullet-proof, works-on-every-machine path.
  └─────────────────────┘                 └──────────────┘                    └──────────────┘
 ```
 
+## Which sketch
+
+Two firmwares, same USB protocol. Pick by board:
+
+| Board | Sketch | Notes |
+|---|---|---|
+| ESP32-C3 (and classic ESP32) | **`MatrackTrackerESP32/`** | From Sandeep, 19 Nov 2026. Tested on his C3. Use this one. |
+| classic ESP32 only | `MatrackEldAdvertiser/` | The original. Does NOT compile for the C3 on core 3.3.12 (`String` → `std::string`). |
+
+`MatrackTrackerESP32` also advertises as `ELD-MA:<last4 MAC>` (the name iOS manual-connect expects),
+stays silent after `#adv off` instead of re-advertising during an outage, reports the real advertising
+state in `#status`, notices the ELD app unsubscribing while another app holds the link, answers `#drop`
+(cut the phone now, stop advertising), and runs standalone from the Serial Monitor with no PC app.
+
+The desktop app's DROP sends `#drop` on a long outage, so **use `MatrackTrackerESP32` with the current
+build** — `MatrackEldAdvertiser` has no `#drop` and the phone will stay connected.
+
+Board settings for the C3: `ESP32C3 Dev Module`, partition **Huge APP**, USB CDC On Boot **Disabled**
+(CP210x boards). Its own notes: [`MatrackTrackerESP32/README.md`](MatrackTrackerESP32/README.md).
+
 ## Status
 **Scaffold only — not yet wired to the desktop app, untested (no hardware yet).** The firmware is complete;
 the desktop side still needs a small "serial transport" that mirrors its BLE send path to the COM/tty port

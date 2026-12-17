@@ -112,6 +112,7 @@ final class SimController: NSObject, ObservableObject, CBPeripheralManagerDelega
     private var lastDataPayload: String?       // F1: last live packet — re-emitted if the app NAKs ($ERR)
     private var awaitingAck = false            // F1: between a live packet and its $ACK (only when ackGatedCadence)
     private var awaitingAckSince: Date?
+    private var espForcedDrop = false          // we sent "#drop" — the "#disconnected" that follows is ours, not the app's
     private var lastWatchdog = Date()          // app sends $wdg every ~20s; a real tracker stops streaming if it stops
     private let bootOdometerMiles = SimConfig.default.startOdometerMiles   // for trip distance
     private let uiTickSec = 0.2                // smooth sim/UI clock (decoupled from packet cadence)
@@ -219,8 +220,14 @@ final class SimController: NSObject, ObservableObject, CBPeripheralManagerDelega
         } else if line.hasPrefix("#connected") || line.hasPrefix("#subscribed") {
             connected = true; status = "Device connected (ESP32)"; statusColor = Theme.green; info("✓ ELD app connected via ESP32")
         } else if line.hasPrefix("#disconnected") {
-            connected = false; streaming = false; heldPacket = nil; pending.removeAll()
-            status = "Advertising as \(advertisedName) (ESP32)"; statusColor = Theme.amber; info("ELD app disconnected")
+            // Same cleanup as the BLE path. But if WE dropped the link ("#drop" = out of range), the outage
+            // must keep running until resumeLink, exactly as the CoreBluetooth path ignores its own teardown.
+            if espForcedDrop && linkDown {
+                onCentralDisconnected(endOutage: false)
+                info("📵 phone link dropped (out of range) — stored packets recording until back in range")
+            } else if connected || linkDown || !undeliveredStored.isEmpty {
+                onCentralDisconnected()
+            }
         } else { info(line) }                                               // #txpower ok / #status / banner
     }
 
@@ -768,11 +775,14 @@ final class SimController: NSObject, ObservableObject, CBPeripheralManagerDelega
         preDropSignalPct = config.signalPct >= 1 ? config.signalPct : 100   // remember weak level to restore on return
         linkDown = true
         config.signalPct = 0
-        // ESP32 mode: real out-of-range = not discoverable at all, so stop the board advertising too
-        // (the board keeps its BLE identity, so the phone reconnects fine on #adv on).
-        serialControl("#adv off")
         status = "OUT OF RANGE — silent \(Int(seconds))s"; statusColor = Theme.red
         let disconnects = seconds >= config.appDisconnectsAfterSec
+        // ESP32 mode: a real out-of-range truck is not discoverable at all. A LONG outage cuts the link
+        // now ("#drop") and keeps the board invisible until resumeLink's "#adv on" - what the phone really
+        // sees. A short one stays a silent stall ("#adv off", link kept) so the "the app must NOT
+        // disconnect under 75 s" demo still works.
+        if disconnects { espForcedDrop = true; serialControl("#drop") }
+        else { serialControl("#adv off") }
         info("📵 out of range: telemetry suppressed for \(Int(seconds))s — \(disconnects ? "long enough for the app to drop and reconnect" : "a stall demo; the app will NOT disconnect under \(Int(config.appDisconnectsAfterSec))s")")
         dropEndsAt = Date().addingTimeInterval(max(1, seconds))
         dropTimer?.invalidate()
@@ -790,7 +800,8 @@ final class SimController: NSObject, ObservableObject, CBPeripheralManagerDelega
         status = "OUT OF RANGE — link dropped"; statusColor = Theme.red
         info("⛔️ forced disconnect — link torn down (app sees a real disconnect)")
         dropEndsAt = Date().addingTimeInterval(max(1, seconds))
-        serialControl("#adv off")   // ESP32 mode: stop advertising so the phone truly loses the device
+        espForcedDrop = true
+        serialControl("#drop")      // ESP32 mode: drop the phone NOW and stop advertising (was "#adv off": the link stayed up)
         teardownBLE()               // BLE mode: drop the CB manager (no-op in ESP32 mode)
         dropTimer?.invalidate()
         dropTimer = Timer.scheduledTimer(withTimeInterval: max(1, seconds), repeats: false) { [weak self] _ in self?.resumeLink() }
@@ -817,6 +828,7 @@ final class SimController: NSObject, ObservableObject, CBPeripheralManagerDelega
         if config.signalPct < 1 { config.signalPct = preDropSignalPct }    // restore the pre-drop weak level (or 100)
         config.extraDelayMs = latencyMsFor(config.signalPct); config.packetLossPct = 0
         if config.link == .esp32Serial {                                   // ESP32: re-advertise on the board, don't reopen the port
+            espForcedDrop = false
             serialControl("#adv on")                                       // recover if a forced disconnect stopped advertising
             info("📶 back in range — telemetry resumes")
             if connected && streaming { status = "Connected · streaming"; statusColor = Theme.green }
@@ -1457,6 +1469,14 @@ final class SimController: NSObject, ObservableObject, CBPeripheralManagerDelega
         info("✓ Device subscribed to data characteristic")
     }
     func peripheralManager(_ p: CBPeripheralManager, central: CBCentral, didUnsubscribeFrom characteristic: CBCharacteristic) {
+        onCentralDisconnected()
+    }
+
+    /// The app's link is gone. Shared by the CoreBluetooth path (didUnsubscribeFrom) and the ESP32 path
+    /// ("#disconnected"), so both transports clean up identically: a mid-dump backlog is kept for the next
+    /// readstr, the ack-gate is cleared, and an out-of-range window ends because the link really dropped.
+    /// Mirrors OnCentralDisconnected in the C# build.
+    func onCentralDisconnected(endOutage: Bool = true) {
         // A drop mid-dump must NOT lose the drive: restore whatever was handed to the dump but never
         // confirmed, so the next readstr can deliver it again. Real flash is only erased once read.
         if !undeliveredStored.isEmpty {
@@ -1468,9 +1488,11 @@ final class SimController: NSObject, ObservableObject, CBPeripheralManagerDelega
         connected = false; streaming = false; heldPacket = nil; pending.removeAll()   // drop stale out-of-order hold + unsent chunks
         awaitingAck = false; awaitingAckSince = nil                                    // F1: clear ack-gate so reconnect streams cleanly
         if runningDump != nil { stopDump() }             // a disconnect mid-dump clears it so live streaming resumes on reconnect
+        guard endOutage else { return }                  // our own "#drop": the outage runs on until resumeLink
         dropTimer?.invalidate(); dropTimer = nil; linkDown = false; dropEndsAt = nil   // out-of-range ends when the link actually drops → reconnect resumes streaming
-        status = "Advertising as \(advertisedName)"; statusColor = Theme.amber
-        info("Device disconnected")
+        let esp = config.link == .esp32Serial
+        status = "Advertising as \(advertisedName)\(esp ? " (ESP32)" : "")"; statusColor = Theme.amber
+        info(esp ? "ELD app disconnected (ESP32 re-advertises; stored packets go out on the next readstr)" : "Device disconnected")
     }
     func peripheralManager(_ p: CBPeripheralManager, didReceiveWrite requests: [CBATTRequest]) {
         for req in requests {
