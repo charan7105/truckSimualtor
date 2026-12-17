@@ -103,10 +103,46 @@ enum MTPacket {
     /// Miles -> the raw x10 km integer the wire carries, same conversion the telemetry packet uses.
     static func rawOdometer(_ miles: Double) -> Int { Int((miles / milesPerRawOdo).rounded()) }
 
-    /// DTC packet (OBD-II path): LD,ign,rpm,canMode(0),count,spare(0),hexBlob
-    static func dtc(_ codes: [String], ignition: Int, rpm: Int) -> String {
-        let blob = codes.map(encodeObd2).joined()
-        return ["LD", "\(ignition)", "\(rpm)", "0", "\(codes.count)", "0", blob].joined(separator: ",")
+    /// DTC packet, as the real MT tracker sends it (protocol doc + 33,847 customer LD/SD packets):
+    ///   LD,UTCTime,UTCDate,CANmode,DTCcount,MILstatus,DTC1DTC2…   (no faults: "LD,t,d,1,0,0," — empty list)
+    /// The app (UtilParser) reads field 3 as the CAN mode, 4 as the count and 6 as the code list, and
+    /// splits that list by mode: 1/2 = J1939, 8 hex per code (DM1: SPN, FMI, OC); anything else = OBD-II,
+    /// 4 hex per code. Codes come in as OBD-II ("P0143") or J1939 ("SPN:FMI[:OC]", e.g. "110:0").
+    /// (Was: LD,ign,rpm,0,count,0,blob — fields 1-3 were wrong, so the app read CAN mode 0 and never
+    /// matched a J1939 tracker's code width.)
+    /// Mirrors MTPacket.Dtc in the C# build.
+    static func dtc(_ codes: [String], canMode: String, date: Date = Date()) -> String {
+        let j1939 = canMode == "1" || canMode == "2"
+        let encoded = codes.compactMap { j1939 ? encodeJ1939($0) : encodeObd2Code($0) }
+        let (hhmmss, ddmmyy) = utcTokens(date)
+        return ["LD", hhmmss, ddmmyy, canMode, "\(encoded.count)",
+                encoded.isEmpty ? "0" : "1",            // MIL (check-engine lamp) on while faults are active
+                encoded.joined()].joined(separator: ",")
+    }
+
+    /// J1939 equivalents for the sim's OBD-II fault buttons (same failure, J1939 SPN/FMI).
+    private static let obdToJ1939: [String: String] = [
+        "P0217": "110:0",    // engine over-temperature   -> SPN 110 Engine Coolant Temp, FMI 0 above normal
+        "P0143": "3217:4",   // O2 sensor circuit low     -> SPN 3217 Aftertreatment Intake O2, FMI 4 voltage low
+        "C0035": "904:2",    // wheel speed sensor        -> SPN 904 Front Axle Speed, FMI 2 erratic
+        "U0101": "639:9",    // lost comm with TCM        -> SPN 639 J1939 Network #1, FMI 9 abnormal update rate
+    ]
+
+    /// J1939 DM1 entry, 4 bytes as 8 hex: SPN bits 0-7, SPN bits 8-15, (SPN bits 16-18 << 5 | FMI), OC (CM=0).
+    private static func encodeJ1939(_ code: String) -> String? {
+        var c = code.trimmingCharacters(in: .whitespaces).uppercased()
+        if let mapped = obdToJ1939[c] { c = mapped }
+        let p = c.split(separator: ":", omittingEmptySubsequences: false)
+        guard p.count >= 2, let spn = Int(p[0]), let fmi = Int(p[1]) else { return nil }
+        let oc = p.count > 2 ? (Int(p[2]) ?? 1) : 1
+        let b = [spn & 0xFF, (spn >> 8) & 0xFF, (((spn >> 16) & 0x7) << 5) | (fmi & 0x1F), oc & 0x7F]
+        return b.map { String(format: "%02X", $0) }.joined()
+    }
+
+    /// OBD-II code ("P0143") -> 4 hex; a J1939 "SPN:FMI" code cannot be shown on an OBD tracker -> nil.
+    private static func encodeObd2Code(_ code: String) -> String? {
+        let c = code.trimmingCharacters(in: .whitespaces).uppercased()
+        return c.contains(":") ? nil : encodeObd2(c)
     }
 
     /// Encode an OBD-II code (e.g. "P0143") into its 4 hex chars.

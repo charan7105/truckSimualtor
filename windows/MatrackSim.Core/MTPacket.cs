@@ -110,20 +110,59 @@ namespace MatrackSim.Core
         public static int RawOdometer(double miles) =>
             (int)Math.Round(miles / MilesPerRawOdo, MidpointRounding.AwayFromZero);
 
-        /// <summary>DTC packet (OBD-II path): LD,ign,rpm,canMode(0),count,spare(0),hexBlob</summary>
-        public static string Dtc(IReadOnlyList<string> codes, int ignition, int rpm)
+        /// <summary>
+        /// DTC packet, as the real MT tracker sends it (protocol doc + 33,847 customer LD/SD packets):
+        ///   LD,UTCTime,UTCDate,CANmode,DTCcount,MILstatus,DTC1DTC2…   (no faults: "LD,t,d,1,0,0," — empty list, then $$)
+        /// The app (UtilParser) reads the code list by CAN mode: 1/2 = J1939, 8 hex per code (DM1: SPN, FMI, OC);
+        /// 3–6 = OBD-II, 4 hex per code. Any other mode → the app ignores the list.
+        /// Codes may be OBD-II ("P0143") or J1939 ("SPN:FMI[:OC]", e.g. "110:0"); each is encoded for the CAN mode.
+        /// (Was: LD,ign,rpm,0,count,0,blob — fields 1–3 were wrong, so the app read CAN mode 0 and ignored the codes.)
+        /// </summary>
+        public static string Dtc(IReadOnlyList<string> codes, string canMode) => Dtc(codes, canMode, DateTime.UtcNow);
+
+        public static string Dtc(IReadOnlyList<string> codes, string canMode, DateTime date)
         {
-            string blob = string.Concat(codes.Select(EncodeObd2));
+            bool j1939 = canMode == "1" || canMode == "2";
+            var encoded = codes.Select(c => j1939 ? EncodeJ1939(c) : EncodeObd2Code(c)).Where(x => x != null).ToList();
+            var (hhmmss, ddmmyy) = UtcTokens(date);
             return string.Join(",", new[]
             {
-                "LD",
-                ignition.ToString(CultureInfo.InvariantCulture),
-                rpm.ToString(CultureInfo.InvariantCulture),
-                "0",
-                codes.Count.ToString(CultureInfo.InvariantCulture),
-                "0",
-                blob
+                "LD", hhmmss, ddmmyy, canMode,
+                encoded.Count.ToString(CultureInfo.InvariantCulture),
+                encoded.Count > 0 ? "1" : "0",            // MIL (check-engine lamp) on while faults are active
+                string.Concat(encoded)                     // empty when no faults → trailing comma, like the tracker
             });
+        }
+
+        /// <summary>J1939 equivalents for the sim's OBD-II fault buttons (same failure, J1939 SPN/FMI).</summary>
+        private static readonly Dictionary<string, string> ObdToJ1939 = new Dictionary<string, string>
+        {
+            { "P0217", "110:0" },   // engine over-temperature   → SPN 110 Engine Coolant Temp, FMI 0 above normal
+            { "P0143", "3217:4" },  // O2 sensor circuit low     → SPN 3217 Aftertreatment Intake O2, FMI 4 voltage low
+            { "C0035", "904:2" },   // wheel speed sensor        → SPN 904 Front Axle Speed, FMI 2 erratic
+            { "U0101", "639:9" },   // lost comm with TCM        → SPN 639 J1939 Network #1, FMI 9 abnormal update rate
+        };
+
+        /// <summary>J1939 DM1 entry, 4 bytes as 8 hex: SPN bits 0–7, SPN bits 8–15, (SPN bits 16–18 &lt;&lt; 5 | FMI), OC (CM=0).</summary>
+        private static string EncodeJ1939(string code)
+        {
+            string c = (code ?? "").Trim().ToUpperInvariant();
+            if (ObdToJ1939.TryGetValue(c, out var mapped)) c = mapped;
+            var p = c.Split(':');
+            if (p.Length < 2 || !int.TryParse(p[0], NumberStyles.Integer, CultureInfo.InvariantCulture, out int spn)
+                || !int.TryParse(p[1], NumberStyles.Integer, CultureInfo.InvariantCulture, out int fmi)) return null;
+            int oc = p.Length > 2 && int.TryParse(p[2], NumberStyles.Integer, CultureInfo.InvariantCulture, out int o) ? o : 1;
+            byte b1 = (byte)(spn & 0xFF), b2 = (byte)((spn >> 8) & 0xFF), b3 = (byte)((((spn >> 16) & 0x7) << 5) | (fmi & 0x1F)), b4 = (byte)(oc & 0x7F);
+            return b1.ToString("X2", CultureInfo.InvariantCulture) + b2.ToString("X2", CultureInfo.InvariantCulture)
+                 + b3.ToString("X2", CultureInfo.InvariantCulture) + b4.ToString("X2", CultureInfo.InvariantCulture);
+        }
+
+        /// <summary>OBD-II code ("P0143") → 4 hex; J1939 "SPN:FMI" codes can't be shown on an OBD tracker → null.</summary>
+        private static string EncodeObd2Code(string code)
+        {
+            string c = (code ?? "").Trim().ToUpperInvariant();
+            if (c.Contains(":")) return null;
+            return EncodeObd2(c);
         }
 
         /// <summary>

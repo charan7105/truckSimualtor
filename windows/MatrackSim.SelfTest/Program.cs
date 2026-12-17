@@ -56,7 +56,7 @@ namespace MatrackSim.SelfTest
                 emitted.Add(new Emitted(MTPacket.Ignition(e, false), Emitted.Kind.Ignition));
                 emitted.AddRange(WireBuilder.StoredDump(30, cfg));
                 emitted.Add(new Emitted(MTPacket.Version(new DeviceInfo()), Emitted.Kind.Live));
-                emitted.Add(new Emitted(MTPacket.Dtc(new List<string> { "P0143" }, 1, e.Rpm), Emitted.Kind.Live));
+                emitted.Add(new Emitted(MTPacket.Dtc(new List<string> { "P0143" }, new DeviceInfo().CanMode), Emitted.Kind.Live));
                 foreach (var reply in new[] { "ACK,DATA", "LAST_STORED_PACKET", "SAVED PACKET COUNT:0" })
                     emitted.Add(new Emitted(reply, Emitted.Kind.Raw));
 
@@ -752,10 +752,21 @@ namespace MatrackSim.SelfTest
             if (lv == null) return "LV decode nil";
             if (lv.Vin != dev.Vin) return "vin " + (lv.Vin ?? "");
             if (lv.McuFW != dev.McuFW) return "mcuFW " + (lv.McuFW ?? "");
-            var ld = MTDecoder.Decode(MTPacket.Dtc(dev.DtcCodes, 1, 700));
+            // LD = LD,time,date,CANmode,count,MIL,codes (real tracker layout)
+            var t = new DateTime(2026, 11, 14, 10, 30, 5, DateTimeKind.Utc);
+            string j = MTPacket.Dtc(dev.DtcCodes, "1", t);   // J1939: P0143→SPN3217/FMI4, U0101→SPN639/FMI9, 8 hex each
+            if (j != "LD,103005,141126,1,2,1,910C04017F020901") return "J1939 LD layout: " + j;
+            var ld = MTDecoder.Decode(j);
             if (ld == null) return "LD decode nil";
-            if (ld.DtcCount != 2) return "dtcCount " + (ld.DtcCount ?? -1);
-            if (ld.DtcBlob != "0143C101") return "dtcBlob " + (ld.DtcBlob ?? "");
+            if (ld.CanMode != 1 || ld.DtcCount != 2 || ld.DtcBlob != "910C04017F020901") return "LD decode " + j;
+            string o = MTPacket.Dtc(dev.DtcCodes, "3", t);   // OBD-II: 4 hex each
+            if (o != "LD,103005,141126,3,2,1,0143C101") return "OBD LD layout: " + o;
+            string empty = MTPacket.Dtc(new List<string>(), "1", t);
+            if (empty != "LD,103005,141126,1,0,0,") return "no-fault LD must end with an empty list: " + empty;
+            if (!string.Concat(MTPacket.Frame(empty).Select(f => Encoding.ASCII.GetString(f).Substring(4))).EndsWith(",$$", StringComparison.Ordinal))
+                return "no-fault LD on the wire must be '…,0,0,$$'";
+            // the encoder matches a real customer packet: SPN 111 FMI 3 OC 4 = 6F000304
+            if (MTPacket.Dtc(new List<string> { "111:3:4" }, "2", t) != "LD,103005,141126,2,1,1,6F000304") return "J1939 DM1 byte order";
             return null;
         }
 

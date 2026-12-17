@@ -1407,7 +1407,7 @@ final class SimController: NSObject, ObservableObject, CBPeripheralManagerDelega
                 sendRaw("LAST_STORED_PACKET"); sendRaw("SAVED PACKET COUNT:0")
             }
         }
-        else if c.hasPrefix("readdtc") { sendReliable(MTPacket.dtc(device.dtcCodes, ignition: engine.ignitionOn ? 1 : 0, rpm: engine.rpm)) }
+        else if c.hasPrefix("readdtc") { sendReliable(MTPacket.dtc(device.dtcCodes, canMode: device.canMode)) }   // real LD layout: time, date, CAN mode
         else if c.hasPrefix("clrdtc") { device.dtcCodes = []; faults = [] }
         else if c.hasPrefix("stopdata") { sendRaw("ACK,STOP") }
         else if c.hasPrefix("$ack") || c.hasPrefix("ack") { awaitingAck = false }   // F1: app confirmed the last frame (mirrors real $ACK flow control)

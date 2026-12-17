@@ -41,7 +41,7 @@ enum SelfTest {
             emitted.append(Emitted(wire: MTPacket.ignition(e, on: false), kind: .ignition))
             emitted.append(contentsOf: WireBuilder.storedDump(count: 30, config: cfg))
             emitted.append(Emitted(wire: MTPacket.version(DeviceInfo()), kind: .live))
-            emitted.append(Emitted(wire: MTPacket.dtc(["P0143"], ignition: 1, rpm: e.rpm), kind: .live))
+            emitted.append(Emitted(wire: MTPacket.dtc(["P0143"], canMode: DeviceInfo().canMode), kind: .live))
             // the real control replies the app expects back
             for reply in ["ACK,DATA", "LAST_STORED_PACKET", "SAVED PACKET COUNT:0"] {
                 emitted.append(Emitted(wire: reply, kind: .raw))
@@ -812,9 +812,24 @@ enum SelfTest {
         guard let lv = MTDecoder.decode(MTPacket.version(dev)) else { return "LV decode nil" }
         if lv.vin != dev.vin { return "vin \(lv.vin ?? "")" }
         if lv.mcuFW != dev.mcuFW { return "mcuFW \(lv.mcuFW ?? "")" }
-        guard let ld = MTDecoder.decode(MTPacket.dtc(dev.dtcCodes, ignition: 1, rpm: 700)) else { return "LD decode nil" }
-        if ld.dtcCount != 2 { return "dtcCount \(ld.dtcCount ?? -1)" }
-        if ld.dtcBlob != "0143C101" { return "dtcBlob \(ld.dtcBlob ?? "")" }
+        // LD = LD,time,date,CANmode,count,MIL,codes (real tracker layout)
+        var comps = DateComponents(); comps.year = 2026; comps.month = 11; comps.day = 14
+        comps.hour = 10; comps.minute = 30; comps.second = 5
+        var cal = Calendar(identifier: .gregorian); cal.timeZone = TimeZone(identifier: "UTC")!
+        let t = cal.date(from: comps)!
+        let j = MTPacket.dtc(dev.dtcCodes, canMode: "1", date: t)   // J1939: P0143->SPN3217/FMI4, U0101->SPN639/FMI9
+        if j != "LD,103005,141126,1,2,1,910C04017F020901" { return "J1939 LD layout: \(j)" }
+        guard let ld = MTDecoder.decode(j) else { return "LD decode nil" }
+        if ld.canMode != 1 || ld.dtcCount != 2 || ld.dtcBlob != "910C04017F020901" { return "LD decode \(j)" }
+        let o = MTPacket.dtc(dev.dtcCodes, canMode: "3", date: t)   // OBD-II: 4 hex each
+        if o != "LD,103005,141126,3,2,1,0143C101" { return "OBD LD layout: \(o)" }
+        let empty = MTPacket.dtc([], canMode: "1", date: t)
+        if empty != "LD,103005,141126,1,0,0," { return "no-fault LD must end with an empty list: \(empty)" }
+        if !MTPacket.frame(empty).map({ String(decoding: $0, as: UTF8.self).dropFirst(4) }).joined().hasSuffix(",$$") {
+            return "no-fault LD on the wire must be '…,0,0,$$'"
+        }
+        // the encoder matches a real customer packet: SPN 111 FMI 3 OC 4 = 6F000304
+        if MTPacket.dtc(["111:3:4"], canMode: "2", date: t) != "LD,103005,141126,2,1,1,6F000304" { return "J1939 DM1 byte order" }
         return nil
     }
 

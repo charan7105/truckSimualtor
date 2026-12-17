@@ -1775,7 +1775,7 @@ namespace MatrackSim.App
                     SendRaw("LAST_STORED_PACKET"); SendRaw("SAVED PACKET COUNT:0");
                 }
             }
-            else if (c.StartsWith("readdtc")) { SendReliable(MTPacket.Dtc(device.DtcCodes, engine.IgnitionOn ? 1 : 0, engine.Rpm)); }
+            else if (c.StartsWith("readdtc")) { SendReliable(MTPacket.Dtc(device.DtcCodes, device.CanMode)); }   // real LD layout: time, date, CAN mode
             else if (c.StartsWith("clrdtc")) { device.DtcCodes = new List<string>(); Faults = new List<string>(); }
             else if (c.StartsWith("stopdata")) { SendRaw("ACK,STOP"); }
             else if (c.StartsWith("$ack") || c.StartsWith("ack")) { awaitingAck = false; }   // F1: app confirmed the last frame (mirrors real $ACK flow control)
