@@ -17,6 +17,9 @@ enum SelfTest {
         if let f = roundTripUnit() { print("Round-trip unit: FAIL — \(f)"); allPass = false }
         else { print("Round-trip unit: PASS — LP/LV/LD encode→decode values match") }
 
+        if let f = watchdogUnit() { print("Watchdog unit: FAIL — \(f)"); allPass = false }
+        else { print("Watchdog unit: PASS — an outage never counts as a lost watchdog") }
+
         // 10 cycles, each with a deterministic config variation
         for cycle in 1...10 {
             let cfg = configForCycle(cycle)
@@ -793,6 +796,17 @@ enum SelfTest {
 
 
     // MARK: encoder↔decoder round-trip on known values
+    /// The 90 s watchdog window and the out-of-range outage. Before the fix the stream died the moment
+    /// the truck came back from an outage longer than 90 s: the app's $wdg never reached us while we
+    /// were silent, so the window ran out during the outage itself.
+    private static func watchdogUnit() -> String? {
+        if LinkRules.watchdogExpired(streaming: true, linkDown: false, secondsSinceWatchdog: 30) { return "a fresh watchdog must not expire" }
+        if !LinkRules.watchdogExpired(streaming: true, linkDown: false, secondsSinceWatchdog: 91) { return "91 s with the link up must expire" }
+        if LinkRules.watchdogExpired(streaming: true, linkDown: true, secondsSinceWatchdog: 300) { return "a 300 s OUTAGE must not count as a lost watchdog" }
+        if LinkRules.watchdogExpired(streaming: false, linkDown: false, secondsSinceWatchdog: 300) { return "not streaming, nothing to stop" }
+        return nil
+    }
+
     private static func roundTripUnit() -> String? {
         let e = EngineState()
         e.ignitionOn = true; e.speedMph = 63.5; e.odometerMiles = 70_123.0

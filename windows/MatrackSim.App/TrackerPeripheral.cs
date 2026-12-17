@@ -1065,6 +1065,10 @@ namespace MatrackSim.App
         {
             dropTimer?.Dispose(); dropTimer = null; DropEndsAt = null;
             LinkDown = false;
+            // The app keeps sending $wdg while we are silent, but nothing reaches us, so the 90 s
+            // window ran out during the outage and the tracker stopped streaming the moment it came
+            // back. Restart the window here: the first watchdog after the outage is the one that counts.
+            lastWatchdog = DateTime.UtcNow;
             if (Config.SignalPct < 1) Config.SignalPct = preDropSignalPct;    // restore the pre-drop weak level (or 100)
             Config.ExtraDelayMs = LatencyMsFor(Config.SignalPct); Config.PacketLossPct = 0;
             if (Config.Link == SimConfig.Transport.Esp32Serial)               // ESP32: just re-advertise on the board, don't reopen the port
@@ -1698,7 +1702,7 @@ namespace MatrackSim.App
             }
             // Real-tracker watchdog: app sends $wdg every ~20s; if it stops, the tracker stops streaming
             // (resumes on the next readdata). 90s is a safe margin so normal operation never trips it.
-            if (Streaming && (DateTime.UtcNow - lastWatchdog).TotalSeconds > 90)
+            if (LinkRules.WatchdogExpired(Streaming, LinkDown, (DateTime.UtcNow - lastWatchdog).TotalSeconds))
             {
                 Streaming = false;
                 Status = "Watchdog lost — stream paused"; StatusColorValue = StatusColor.Amber;

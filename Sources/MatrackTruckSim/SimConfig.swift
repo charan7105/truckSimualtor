@@ -322,3 +322,15 @@ struct OdoSourceConfig: Codable, Equatable {
     /// the moment the operator edited the odometer in TEST SETUP.
     var offsetMiles: Double
 }
+
+/// When a real tracker stops streaming for want of the app's $wdg keepalive.
+/// Pure so both builds can check the same rule. Mirrors LinkRules in the C# build.
+enum LinkRules {
+    static let watchdogTimeoutSec: Double = 90   // app sends $wdg every ~20 s; 90 s never trips in normal use
+
+    /// The link being DOWN (out of range) is not a missing watchdog: the app is still sending one,
+    /// nothing is reaching us. Counting it stopped the stream the moment the truck came back.
+    static func watchdogExpired(streaming: Bool, linkDown: Bool, secondsSinceWatchdog: Double) -> Bool {
+        streaming && !linkDown && secondsSinceWatchdog > watchdogTimeoutSec
+    }
+}

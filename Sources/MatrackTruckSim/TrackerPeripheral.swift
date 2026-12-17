@@ -810,6 +810,10 @@ final class SimController: NSObject, ObservableObject, CBPeripheralManagerDelega
     func resumeLink() {
         dropTimer?.invalidate(); dropTimer = nil; dropEndsAt = nil
         linkDown = false
+        // The app keeps sending $wdg while we are silent, but nothing reaches us, so the 90 s window
+        // ran out during the outage and the tracker stopped streaming the moment it came back.
+        // Restart the window here: the first watchdog after the outage is the one that counts.
+        lastWatchdog = Date()
         if config.signalPct < 1 { config.signalPct = preDropSignalPct }    // restore the pre-drop weak level (or 100)
         config.extraDelayMs = latencyMsFor(config.signalPct); config.packetLossPct = 0
         if config.link == .esp32Serial {                                   // ESP32: re-advertise on the board, don't reopen the port
@@ -1341,7 +1345,8 @@ final class SimController: NSObject, ObservableObject, CBPeripheralManagerDelega
         }
         // Real-tracker watchdog: app sends $wdg every ~20s; if it stops, the tracker stops streaming
         // (resumes on the next readdata). 90s is a safe margin so normal operation never trips it.
-        if streaming && Date().timeIntervalSince(lastWatchdog) > 90 {
+        if LinkRules.watchdogExpired(streaming: streaming, linkDown: linkDown,
+                                     secondsSinceWatchdog: Date().timeIntervalSince(lastWatchdog)) {
             streaming = false
             status = "Watchdog lost — stream paused"; statusColor = Theme.amber
             info("no watchdog ≥90s — a real tracker stops streaming (resumes on readdata)")

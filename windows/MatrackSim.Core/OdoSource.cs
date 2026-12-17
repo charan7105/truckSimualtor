@@ -4,6 +4,22 @@ using System.Linq;
 namespace MatrackSim.Core
 {
     /// <summary>
+    /// When a real tracker stops streaming for want of the app's $wdg keepalive.
+    /// Pure so both builds can check the same rule. Mirrors LinkRules in the Swift build.
+    /// </summary>
+    public static class LinkRules
+    {
+        public const double WatchdogTimeoutSec = 90;   // app sends $wdg every ~20 s; 90 s never trips in normal use
+
+        /// <summary>
+        /// The link being DOWN (out of range) is not a missing watchdog: the app is still sending one,
+        /// nothing is reaching us. Counting it stopped the stream the moment the truck came back.
+        /// </summary>
+        public static bool WatchdogExpired(bool streaming, bool linkDown, double secondsSinceWatchdog) =>
+            streaming && !linkDown && secondsSinceWatchdog > WatchdogTimeoutSec;
+    }
+
+    /// <summary>
     /// Odometer source slots. POSITIONAL: they map 1:1 onto the source fields of the odo-report
     /// packet, which the ELD app parses from index 9 onward (MatrackELD/Utils/OdoSource.swift).
     /// Order must not change. Mirrors OdoSourceSlot in the Swift build.

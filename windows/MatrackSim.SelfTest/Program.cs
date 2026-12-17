@@ -28,6 +28,11 @@ namespace MatrackSim.SelfTest
             if (rtFail != null) { Console.WriteLine("Round-trip unit: FAIL — " + rtFail); allPass = false; }
             else { Console.WriteLine("Round-trip unit: PASS — LP/LV/LD encode→decode values match"); }
 
+            // 0b) The watchdog must not run out while the truck is out of range
+            var wdFail = WatchdogUnit();
+            if (wdFail != null) { Console.WriteLine("Watchdog unit: FAIL — " + wdFail); allPass = false; }
+            else { Console.WriteLine("Watchdog unit: PASS — an outage never counts as a lost watchdog"); }
+
             // 10 cycles, each with a deterministic config variation
             for (int cycle = 1; cycle <= 10; cycle++)
             {
@@ -767,6 +772,20 @@ namespace MatrackSim.SelfTest
                 return "no-fault LD on the wire must be '…,0,0,$$'";
             // the encoder matches a real customer packet: SPN 111 FMI 3 OC 4 = 6F000304
             if (MTPacket.Dtc(new List<string> { "111:3:4" }, "2", t) != "LD,103005,141126,2,1,1,6F000304") return "J1939 DM1 byte order";
+            return null;
+        }
+
+        /// <summary>
+        /// The 90 s watchdog window and the out-of-range outage. Before the fix the stream died the
+        /// moment the truck came back from an outage longer than 90 s: the app's $wdg never reached us
+        /// while we were silent, so the window ran out during the outage itself.
+        /// </summary>
+        private static string WatchdogUnit()
+        {
+            if (LinkRules.WatchdogExpired(true, false, 30)) return "a fresh watchdog must not expire";
+            if (!LinkRules.WatchdogExpired(true, false, 91)) return "91 s with the link up must expire";
+            if (LinkRules.WatchdogExpired(true, true, 300)) return "a 300 s OUTAGE must not count as a lost watchdog";
+            if (LinkRules.WatchdogExpired(false, false, 300)) return "not streaming, nothing to stop";
             return null;
         }
 
