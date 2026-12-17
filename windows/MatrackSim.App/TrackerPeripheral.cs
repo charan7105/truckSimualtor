@@ -1664,6 +1664,7 @@ namespace MatrackSim.App
                 DeadReckon(dt * Config.TimeMultiplier);             // no route loaded: still move the GPS
             }
             ApplyOdoSources(dt);                                    // multi-source odometer + the customer's flip
+            TickGps(dt);                                            // GPS receiver: lock / satellites / reported position
             stateSaveCountdown -= dt;                               // persist so a restart resumes, not resets
             if (stateSaveCountdown <= 0) { stateSaveCountdown = 5; engine.Persisted.Save(); }
             Mirror();

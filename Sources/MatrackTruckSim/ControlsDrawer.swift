@@ -263,7 +263,58 @@ struct NetworkPanel: View {
             Text("Puts the phone right at the edge of range, so it keeps losing the tracker and finding it again.")
                 .font(.system(size: 11, design: .rounded)).foregroundStyle(Theme.dim)
                 .fixedSize(horizontal: false, vertical: true)
+
+            Divider().overlay(Theme.stroke)
+            gpsSection
         }
+    }
+
+    // GPS receiver: lock / satellites / reported position in live AND stored packets. Without a fix a
+    // real tracker still sends a (wrong) nearby position - the app's track then jumps backward or
+    // zig-zags and snaps back on re-lock. Mirrors the Windows GPS block on the Signal tab.
+    private var gpsSection: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack {
+                Text("GPS").font(.system(size: 11, weight: .heavy, design: .rounded)).foregroundStyle(Theme.dim)
+                Spacer()
+                Text(sim.gpsState)
+                    .font(.system(size: 11, weight: .heavy, design: .rounded))
+                    .foregroundStyle(sim.gpsMode == .noFix ? Theme.red : (sim.gpsMode == .weak ? Theme.amber : Theme.green))
+            }
+            HStack(spacing: 6) {
+                gpsPreset("LOCKED", .locked)
+                gpsPreset("WEAK", .weak)
+                gpsPreset("NO FIX", .noFix)
+                gpsPreset("AUTO", .auto)
+            }
+            HStack {
+                Text("No fix").frame(width: 56, alignment: .leading)
+                    .font(.system(size: 11, design: .rounded)).foregroundStyle(Theme.dim)
+                Picker("", selection: Binding(get: { sim.config.gps.style },
+                                              set: { sim.setGpsStyle($0) })) {
+                    Text("Frozen · stops, then jumps").tag(NoFixStyle.frozen)
+                    Text("Behind · jumps backward").tag(NoFixStyle.behind)
+                    Text("Scatter · zig-zag").tag(NoFixStyle.scatter)
+                }
+                .labelsHidden()
+            }
+            HStack {
+                Text("Error").frame(width: 56, alignment: .leading)
+                    .font(.system(size: 11, design: .rounded)).foregroundStyle(Theme.dim)
+                Slider(value: Binding(get: { sim.config.gps.errorMeters },
+                                      set: { sim.setGpsError($0) }), in: 50...5000)
+                Text("\(Int(sim.config.gps.errorMeters)) m")
+                    .font(.system(size: 11, design: .monospaced)).foregroundStyle(Theme.ice)
+                    .frame(width: 60, alignment: .trailing)
+            }
+            Text("Without a fix the tracker still reports a position, just the wrong one. That is what makes the app's track jump backward or zig-zag, then snap back.")
+                .font(.system(size: 11, design: .rounded)).foregroundStyle(Theme.dim)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+    }
+
+    private func gpsPreset(_ title: String, _ mode: GpsFixMode) -> some View {
+        NeonButton(title: title, tint: Theme.ice, filled: sim.config.gps.mode == mode) { sim.setGpsMode(mode) }
     }
 
     // MARK: - Stored

@@ -28,6 +28,11 @@ namespace MatrackSim.SelfTest
             if (rtFail != null) { Console.WriteLine("Round-trip unit: FAIL — " + rtFail); allPass = false; }
             else { Console.WriteLine("Round-trip unit: PASS — LP/LV/LD encode→decode values match"); }
 
+            // 0a) The GPS receiver: lock, satellites and the wrong position a lost fix reports
+            var gpsFail = GpsUnit();
+            if (gpsFail != null) { Console.WriteLine("GPS unit: FAIL — " + gpsFail); allPass = false; }
+            else { Console.WriteLine("GPS unit: PASS — locked/weak/no-fix (frozen, behind, scatter), auto, stored dump"); }
+
             // 0b) The watchdog must not run out while the truck is out of range
             var wdFail = WatchdogUnit();
             if (wdFail != null) { Console.WriteLine("Watchdog unit: FAIL — " + wdFail); allPass = false; }
@@ -787,6 +792,91 @@ namespace MatrackSim.SelfTest
             if (LinkRules.WatchdogExpired(true, true, 300)) return "a 300 s OUTAGE must not count as a lost watchdog";
             if (LinkRules.WatchdogExpired(false, false, 300)) return "not streaming, nothing to stop";
             return null;
+        }
+
+        private static string GpsUnit()
+        {
+            MTDecoder.Decoded Dec(EngineState e) => MTDecoder.Decode(MTPacket.LivePosition(e));
+
+            // LOCKED: lock 3, 11 sats, true position (identical to the old hard-coded behaviour)
+            var s = new GpsSettings();
+            var e = new EngineState { Gps = null };
+            e.Gps = new GpsModel(s, 1);
+            DriveEast(e, 1000);
+            var d = Dec(e);
+            if (d == null || d.GpsLocked != true || d.Sats != 11) return "locked: lock/sats";
+            if (Meters(e.Latitude, e.Longitude, d.Lat ?? 0, d.Lon ?? 0) > 1) return "locked: position must be the true one";
+
+            // WEAK: lock 2 → the app still counts it as locked; within ~10 m
+            s.Mode = GpsFixMode.Weak;
+            d = Dec(e);
+            if (d.GpsLocked != true || d.Sats != 4) return "weak: lock 2 must read as locked, 4 sats";
+            if (Meters(e.Latitude, e.Longitude, d.Lat ?? 0, d.Lon ?? 0) > 12) return "weak: wobble > 10 m";
+
+            // NO FIX · BEHIND 500 m: lock 0, ≤ 2 sats, a point ~500 m back along the driven track
+            s.Mode = GpsFixMode.NoFix; s.Style = NoFixStyle.Behind; s.ErrorMeters = 500;
+            d = Dec(e);
+            if (d.GpsLocked != false || d.Sats > 2) return "no-fix: lock must be 0, sats ≤ 2";
+            double back = Meters(e.Latitude, e.Longitude, d.Lat ?? 0, d.Lon ?? 0);
+            if (back < 470 || back > 530) return "behind: expected ~500 m back, got " + back.ToString("0");
+            if ((d.Lon ?? 0) >= e.Longitude) return "behind: driving east, the wrong point must be WEST (backward)";
+
+            // NO FIX · FROZEN: the last good fix, repeated while the truck moves on
+            s.Mode = GpsFixMode.Locked; d = Dec(e);
+            double fixLat = d.Lat ?? 0, fixLon = d.Lon ?? 0;
+            s.Mode = GpsFixMode.NoFix; s.Style = NoFixStyle.Frozen;
+            Dec(e); DriveEast(e, 800); d = Dec(e);
+            if (Meters(fixLat, fixLon, d.Lat ?? 0, d.Lon ?? 0) > 1) return "frozen: must repeat the last fix";
+            // re-lock snaps to the true position
+            s.Mode = GpsFixMode.Locked; d = Dec(e);
+            if (Meters(e.Latitude, e.Longitude, d.Lat ?? 0, d.Lon ?? 0) > 1 || d.GpsLocked != true) return "re-lock: must snap to the true track";
+
+            // NO FIX · SCATTER: inside the error radius, and not the same point every packet
+            s.Mode = GpsFixMode.NoFix; s.Style = NoFixStyle.Scatter; s.ErrorMeters = 300;
+            var a = Dec(e); var b = Dec(e);
+            if (Meters(e.Latitude, e.Longitude, a.Lat ?? 0, a.Lon ?? 0) > 301) return "scatter: outside the radius";
+            if (Meters(a.Lat ?? 0, a.Lon ?? 0, b.Lat ?? 0, b.Lon ?? 0) < 0.5) return "scatter: must move between packets";
+
+            // AUTO: over 3 h of driving both no-fix and locked packets occur
+            var sa = new GpsSettings { Mode = GpsFixMode.Auto };
+            var ea = new EngineState(); ea.Gps = new GpsModel(sa, 7);
+            int lost = 0, locked = 0;
+            for (int i = 0; i < 180; i++) { DriveEast(ea, 60 * 26.8); var da = Dec(ea); if (da.GpsLocked == true) locked++; else lost++; }
+            if (lost == 0 || locked == 0) return $"auto: expected both states (locked {locked}, lost {lost})";
+
+            // STORED DUMP with NO FIX: records carry lock 0, the truck moves, and positions are off the track
+            var cfg = SimConfig.Default;
+            cfg.Gps.Mode = GpsFixMode.NoFix; cfg.Gps.Style = NoFixStyle.Scatter; cfg.Gps.ErrorMeters = 1000;
+            var dump = WireBuilder.StoredDump(5, cfg).FindAll(x => x.ItemKind == Emitted.Kind.Stored);
+            if (dump.Count != 5) return "stored dump: count";
+            var first = MTDecoder.Decode(dump[0].Wire); var second = MTDecoder.Decode(dump[1].Wire);
+            if (first == null || first.GpsLocked != false) return "stored dump: no-fix records must carry lock 0";
+            if (Meters(first.Lat ?? 0, first.Lon ?? 0, second.Lat ?? 0, second.Lon ?? 0) < 1000) return "stored dump: truck must move between records";
+            // and the default (LOCKED) dump is unchanged: same position every record, lock 3
+            var plain = WireBuilder.StoredDump(3, SimConfig.Default).FindAll(x => x.ItemKind == Emitted.Kind.Stored);
+            var p0 = MTDecoder.Decode(plain[0].Wire); var p1 = MTDecoder.Decode(plain[1].Wire);
+            if (p0.GpsLocked != true || p0.Lat != p1.Lat || p0.Lon != p1.Lon) return "stored dump: LOCKED default must be unchanged";
+            return null;
+        }
+
+        private static double Meters(double lat1, double lon1, double lat2, double lon2)
+        {
+            double dy = (lat2 - lat1) * 111_320.0;
+            double dx = (lon2 - lon1) * 111_320.0 * Math.Cos(lat1 * Math.PI / 180.0);
+            return Math.Sqrt(dx * dx + dy * dy);
+        }
+
+        private static void DriveEast(EngineState e, double meters)
+        {
+            e.IgnitionOn = true; e.SpeedMph = 60; e.HeadingDeg = 90;
+            double step = 60 * 0.44704;
+            for (double d = 0; d < meters; d += step)
+            {
+                e.Advance(1);
+                var (la, lo) = GpsModel.Offset(e.Latitude, e.Longitude, 90, step);
+                e.Latitude = la; e.Longitude = lo;
+                e.Gps.Tick(e, 1);
+            }
         }
 
         // MARK: deterministic config per cycle (varies coverage)

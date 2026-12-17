@@ -122,6 +122,9 @@ final class SimController: NSObject, ObservableObject, CBPeripheralManagerDelega
     private var autoSignalDipCountdown = Double.random(in: 300...600)   // AUTO signal: seconds until the next out-of-range dip (dead zone)
     private var dropTimer: Timer?             // F1: out-of-range outage timer
     @Published var flickerOn = false          // edge-of-range signal wobble (see setFlicker)
+    @Published var gpsMode: GpsFixMode = .locked   // GPS receiver: locked / weak / no fix / auto
+    @Published var gpsState = "LOCKED · lock 3 · 11 sats"
+    var lastGpsEffective: GpsFixMode = .locked
     private var flickerTimer: Timer?
     private var flickerLow = false
     // ESP32 serial transport (alternative to CoreBluetooth — see startSerial)
@@ -643,6 +646,63 @@ final class SimController: NSObject, ObservableObject, CBPeripheralManagerDelega
     /// Writes field 4 through the same `wireFaults` channel the old two-series fault used, so the
     /// value reaches the packet without touching `engine.odometerMiles` — the truck's own odometer
     /// must keep running underneath, which is what makes every source rise together.
+    // MARK: - GPS receiver (Sandeep, 19 Nov 2026)
+    // Mirrors MatrackSim.App/TrackerPeripheral.Gps.cs in the C# build. The model (GpsModel) feeds fields
+    // 6/7/8/15 of every live AND offline-recorded stored packet; the map keeps the true track. A no-fix
+    // tracker reports a stale/approximate position, which is what makes the app's track jump backward
+    // and snap back on re-lock.
+
+    /// Make sure the engine's receiver uses the current config's settings.
+    var gpsRx: GpsModel {
+        if engine.gps == nil || engine.gps!.settings != config.gps {
+            engine.gps = GpsModel(config.gps)
+        }
+        return engine.gps!
+    }
+
+    /// Called every sim tick (step).
+    func tickGps(dt: Double) {
+        let rx = gpsRx
+        rx.tick(engine, dt: dt)
+        let now = rx.effective
+        if now != lastGpsEffective {
+            if now == .noFix {
+                info("🛰 GPS fix lost — packets now carry lock 0 and a wrong position (\(rx.describe()))")
+            } else if lastGpsEffective == .noFix {
+                info("🛰 GPS fix back (\(rx.describe())) — position snaps to the true track")
+            } else {
+                info("🛰 GPS \(rx.describe())")
+            }
+            lastGpsEffective = now
+            gpsState = rx.describe()
+        }
+    }
+
+    func setGpsMode(_ mode: GpsFixMode) {
+        config.gps.mode = mode
+        let rx = gpsRx
+        info(mode == .auto
+             ? "🛰 GPS AUTO — random fix losses (frozen / behind / scatter, 100–2000 m) and weak spells"
+             : "🛰 GPS set to \(rx.describe())")
+        lastGpsEffective = rx.effective
+        gpsMode = mode
+        gpsState = rx.describe()
+    }
+
+    func setGpsStyle(_ style: NoFixStyle) {
+        guard config.gps.style != style else { return }
+        config.gps.style = style
+        info("🛰 no-fix position: \(String(describing: style))")
+        gpsState = gpsRx.describe()
+    }
+
+    func setGpsError(_ meters: Double) {
+        let v = (min(5000, max(50, meters)) / 50).rounded() * 50
+        guard abs(v - config.gps.errorMeters) >= 1 else { return }
+        config.gps.errorMeters = v
+        gpsState = gpsRx.describe()
+    }
+
     private func applyOdoSources(dt: Double) {
         engine.odoSourceOffsetMiles = OdoLadder.offsets(config.odoSources)
 
@@ -1309,6 +1369,7 @@ final class SimController: NSObject, ObservableObject, CBPeripheralManagerDelega
             deadReckon(dt: dt * config.timeMultiplier)      // no route loaded: still move the GPS
         }
         applyOdoSources(dt: dt)                             // multi-source odometer + the customer's flip
+        tickGps(dt: dt)                                     // GPS receiver: lock / satellites / reported position
         stateSaveCountdown -= dt                            // persist so a restart resumes, not resets
         if stateSaveCountdown <= 0 { stateSaveCountdown = 5; engine.persisted.save() }
         mirror()

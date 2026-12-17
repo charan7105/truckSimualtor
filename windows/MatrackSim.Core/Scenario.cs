@@ -210,13 +210,24 @@ namespace MatrackSim.Core
             // (AppDrivingCloseSec), was classified as already assigned, and produced no Unassigned
             // Driving Period. A real tracker writes one record every StoredRecordIntervalSec.
             double dt = config.StoredRecordIntervalSec;
+            // GPS simulation: with a non-LOCKED GPS mode the dump's truck really drives along its heading
+            // (it used to sit still), so lost-fix records have a true track to be wrong against.
+            bool gpsSim = config.Gps != null && config.Gps.Mode != GpsFixMode.Locked;
+            if (gpsSim) e.Gps = new GpsModel(config.Gps);
             var opts = options ?? StoredDumpOptions.Normal;
             var output = new List<Emitted>();
             int n = Math.Max(0, count);
             int last = n - 1;
             for (int i = 0; i < n; i++)
             {
+                double milesBefore = e.OdometerMiles;
                 e.Advance(dt);
+                if (gpsSim)
+                {
+                    var (la, lo) = GpsModel.Offset(e.Latitude, e.Longitude, e.HeadingDeg, (e.OdometerMiles - milesBefore) * 1609.344);
+                    e.Latitude = la; e.Longitude = lo;
+                    e.Gps.Tick(e, dt);
+                }
                 // The newest record is the key going off: a tracker's final flash write before it
                 // sleeps is a shutdown, so the backlog ends stopped rather than mid-drive at 60 mph.
                 if (i == last) { e.SpeedMph = 0; e.IgnitionOn = false; }

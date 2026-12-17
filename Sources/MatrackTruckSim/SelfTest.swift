@@ -17,6 +17,9 @@ enum SelfTest {
         if let f = roundTripUnit() { print("Round-trip unit: FAIL — \(f)"); allPass = false }
         else { print("Round-trip unit: PASS — LP/LV/LD encode→decode values match") }
 
+        if let f = gpsUnit() { print("GPS unit: FAIL — \(f)"); allPass = false }
+        else { print("GPS unit: PASS — locked/weak/no-fix (frozen, behind, scatter), auto, stored dump") }
+
         if let f = watchdogUnit() { print("Watchdog unit: FAIL — \(f)"); allPass = false }
         else { print("Watchdog unit: PASS — an outage never counts as a lost watchdog") }
 
@@ -799,6 +802,102 @@ enum SelfTest {
     /// The 90 s watchdog window and the out-of-range outage. Before the fix the stream died the moment
     /// the truck came back from an outage longer than 90 s: the app's $wdg never reached us while we
     /// were silent, so the window ran out during the outage itself.
+    private static func meters(_ lat1: Double, _ lon1: Double, _ lat2: Double, _ lon2: Double) -> Double {
+        let dy = (lat2 - lat1) * 111_320.0
+        let dx = (lon2 - lon1) * 111_320.0 * cos(lat1 * .pi / 180.0)
+        return (dx * dx + dy * dy).squareRoot()
+    }
+
+    private static func driveEast(_ e: EngineState, meters m: Double) {
+        e.ignitionOn = true; e.speedMph = 60; e.headingDeg = 90
+        let step = 60 * 0.44704
+        var d = 0.0
+        while d < m {
+            e.advance(dt: 1)
+            let (la, lo) = GpsModel.offset(e.latitude, e.longitude, bearingDeg: 90, meters: step)
+            e.latitude = la; e.longitude = lo
+            e.gps?.tick(e, dt: 1)
+            d += step
+        }
+    }
+
+    /// The GPS receiver: a lost fix still reports a position, just the wrong one.
+    /// Mirrors GpsUnit in the C# self-test.
+    private static func gpsUnit() -> String? {
+        func dec(_ e: EngineState) -> MTDecoder.Decoded? { MTDecoder.decode(MTPacket.livePosition(e)) }
+
+        // LOCKED: lock 3, 11 sats, true position (identical to the old hard-coded behaviour)
+        let e = EngineState()
+        let model = GpsModel(GpsSettings(), seed: 1)
+        e.gps = model
+        driveEast(e, meters: 1000)
+        guard let d0 = dec(e), d0.gpsLocked == true, d0.sats == 11 else { return "locked: lock/sats" }
+        if meters(e.latitude, e.longitude, d0.lat ?? 0, d0.lon ?? 0) > 1 { return "locked: position must be the true one" }
+
+        // WEAK: lock 2 -> the app still counts it as locked; within ~10 m
+        model.settings.mode = .weak
+        guard let d1 = dec(e), d1.gpsLocked == true, d1.sats == 4 else { return "weak: lock 2 must read as locked, 4 sats" }
+        if meters(e.latitude, e.longitude, d1.lat ?? 0, d1.lon ?? 0) > 12 { return "weak: wobble > 10 m" }
+
+        // NO FIX · BEHIND 500 m: lock 0, <= 2 sats, a point ~500 m back along the driven track
+        model.settings.mode = .noFix; model.settings.style = .behind; model.settings.errorMeters = 500
+        guard let d2 = dec(e), d2.gpsLocked == false, (d2.sats ?? 9) <= 2 else { return "no-fix: lock must be 0, sats <= 2" }
+        let back = meters(e.latitude, e.longitude, d2.lat ?? 0, d2.lon ?? 0)
+        if back < 470 || back > 530 { return "behind: expected ~500 m back, got \(Int(back))" }
+        if (d2.lon ?? 0) >= e.longitude { return "behind: driving east, the wrong point must be WEST (backward)" }
+
+        // NO FIX · FROZEN: the last good fix, repeated while the truck moves on
+        model.settings.mode = .locked
+        guard let dl = dec(e) else { return "frozen: setup" }
+        let fixLat = dl.lat ?? 0, fixLon = dl.lon ?? 0
+        model.settings.mode = .noFix; model.settings.style = .frozen
+        _ = dec(e); driveEast(e, meters: 800)
+        guard let d3 = dec(e) else { return "frozen: decode" }
+        if meters(fixLat, fixLon, d3.lat ?? 0, d3.lon ?? 0) > 1 { return "frozen: must repeat the last fix" }
+        // re-lock snaps to the true position
+        model.settings.mode = .locked
+        guard let d4 = dec(e) else { return "re-lock: decode" }
+        if meters(e.latitude, e.longitude, d4.lat ?? 0, d4.lon ?? 0) > 1 || d4.gpsLocked != true {
+            return "re-lock: must snap to the true track"
+        }
+
+        // NO FIX · SCATTER: inside the error radius, and not the same point every packet
+        model.settings.mode = .noFix; model.settings.style = .scatter; model.settings.errorMeters = 300
+        guard let a = dec(e), let b = dec(e) else { return "scatter: decode" }
+        if meters(e.latitude, e.longitude, a.lat ?? 0, a.lon ?? 0) > 301 { return "scatter: outside the radius" }
+        if meters(a.lat ?? 0, a.lon ?? 0, b.lat ?? 0, b.lon ?? 0) < 0.5 { return "scatter: must move between packets" }
+
+        // AUTO: over 3 h of driving both no-fix and locked packets occur
+        var sa = GpsSettings(); sa.mode = .auto
+        let ea = EngineState(); ea.gps = GpsModel(sa, seed: 7)
+        var lost = 0, lockedCount = 0
+        for _ in 0 ..< 180 {
+            driveEast(ea, meters: 60 * 26.8)
+            if dec(ea)?.gpsLocked == true { lockedCount += 1 } else { lost += 1 }
+        }
+        if lost == 0 || lockedCount == 0 { return "auto: expected both states (locked \(lockedCount), lost \(lost))" }
+
+        // STORED DUMP with NO FIX: records carry lock 0, the truck moves, positions are off the track
+        var cfg = SimConfig.default
+        cfg.gps.mode = .noFix; cfg.gps.style = .scatter; cfg.gps.errorMeters = 1000
+        let dump = WireBuilder.storedDump(count: 5, config: cfg).filter { $0.kind == .stored }
+        if dump.count != 5 { return "stored dump: count" }
+        guard let first = MTDecoder.decode(dump[0].wire), let second = MTDecoder.decode(dump[1].wire) else {
+            return "stored dump: decode"
+        }
+        if first.gpsLocked != false { return "stored dump: no-fix records must carry lock 0" }
+        if meters(first.lat ?? 0, first.lon ?? 0, second.lat ?? 0, second.lon ?? 0) < 1000 {
+            return "stored dump: truck must move between records"
+        }
+        // and the default (LOCKED) dump is unchanged: same position every record, lock 3
+        let plain = WireBuilder.storedDump(count: 3, config: SimConfig.default).filter { $0.kind == .stored }
+        guard let p0 = MTDecoder.decode(plain[0].wire), let p1 = MTDecoder.decode(plain[1].wire) else {
+            return "stored dump: plain decode"
+        }
+        if p0.gpsLocked != true || p0.lat != p1.lat || p0.lon != p1.lon { return "stored dump: LOCKED default must be unchanged" }
+        return nil
+    }
+
     private static func watchdogUnit() -> String? {
         if LinkRules.watchdogExpired(streaming: true, linkDown: false, secondsSinceWatchdog: 30) { return "a fresh watchdog must not expire" }
         if !LinkRules.watchdogExpired(streaming: true, linkDown: false, secondsSinceWatchdog: 91) { return "91 s with the link up must expire" }

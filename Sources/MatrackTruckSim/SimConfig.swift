@@ -160,6 +160,12 @@ struct SimConfig: Codable, Equatable {
     var odoLockedSlot: Int? = nil
     /// Reported in field 7 of the odo-report packet. 2 = J1939, matching Sandeep's 00FD sample.
     var odoCanMode: Int = 2
+
+    /// GPS receiver simulation (CONNECTION panel -> Signal tab). `.locked` = the original behaviour.
+    /// noFix/weak/auto put lock 0/2, few satellites and a WRONG nearby position (frozen / behind /
+    /// scatter) into live AND stored packets - the "track jumps backward, then snaps back on re-lock"
+    /// field issue. Mirrors SimConfig.Gps in the C# build.
+    var gps = GpsSettings()
     /// Prefix for the odo-report packet.
     ///
     /// 00FD firmware sends `LO`, which is what Sandeep asked for and so is the default. BUT the ELD

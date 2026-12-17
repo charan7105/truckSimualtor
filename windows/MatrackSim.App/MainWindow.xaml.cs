@@ -378,6 +378,9 @@ namespace MatrackSim.App
 
         private void PortBox_DropDownOpened(object sender, EventArgs e) => RefreshPorts();
 
+        private void Gps_Click(object sender, RoutedEventArgs e) =>
+            Sim.SetGpsMode((GpsFixMode)Enum.Parse(typeof(GpsFixMode), Param(sender)));
+
         private void Flicker_Click(object sender, RoutedEventArgs e) => Sim.SetFlicker(!Sim.FlickerOn);
 
         private void Esp32Toggle_Click(object sender, RoutedEventArgs e)

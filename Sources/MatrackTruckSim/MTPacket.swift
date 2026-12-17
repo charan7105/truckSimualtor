@@ -26,6 +26,10 @@ enum MTPacket {
         let rawOdo = Int((e.odometerMiles / milesPerRawOdo).rounded())
         let engHrsX100 = Int((e.engineHours * 100).rounded())
         let (hhmmss, ddmmyy) = utcTokens(date)
+        // GPS receiver view (fields 6/7/8/15): without a fix a real tracker still sends a position -
+        // a stale or approximate one - which is what makes the app's track jump back and forth.
+        let gps = e.gps?.report(e) ?? GpsReport(latitude: e.latitude, longitude: e.longitude,
+                                                lock: 3, satellites: e.satellites)
         let fields = [
             prefix,                                       // 0  type
             "\(ign)",                                     // 1  ignition
@@ -33,16 +37,16 @@ enum MTPacket {
             "\(speedKmh)",                                // 3  speed km/h
             "\(rawOdo)",                                  // 4  odometer ×10 km
             "\(engHrsX100)",                              // 5  engine hours ×100
-            String(format: "%.6f", e.latitude),          // 6  latitude
-            String(format: "%.6f", e.longitude),         // 7  longitude
-            "3",                                          // 8  GPS lock (2|3 = locked)
+            String(format: "%.6f", gps.latitude),        // 6  latitude (receiver's view)
+            String(format: "%.6f", gps.longitude),       // 7  longitude
+            "\(gps.lock)",                                // 8  GPS lock (2|3 = locked, 0 = no fix)
             "\(e.headingDeg)",                            // 9  heading
             hhmmss,                                       // 10 HHMMSS utc
             ddmmyy,                                       // 11 DDMMYY utc
             e.ecmActive ? "1" : "0",                      // 12 ecm
             String(format: "%.1f", e.fuelLevelPct),       // 13 fuel tank 1 (%)
             String(format: "%.1f", e.fuelLevel2Pct),      // 14 fuel tank 2 (%)
-            "\(e.satellites)",                            // 15 satellites
+            "\(gps.satellites)",                          // 15 satellites
             "\(e.gpsSpeedKmh)"                            // 16 gps speed
         ]
         // Fault injection: substitute any overridden field verbatim. Applied last so it can express

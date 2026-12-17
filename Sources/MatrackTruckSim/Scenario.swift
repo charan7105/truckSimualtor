@@ -145,10 +145,21 @@ enum WireBuilder {
         // got classified as already assigned, and produced no Unassigned Driving Period at all.
         // A real tracker writes one record every storedRecordIntervalSec while the phone is away.
         let dt = config.storedRecordIntervalSec
+        // GPS simulation: with a non-LOCKED GPS mode the dump's truck really drives along its heading
+        // (it used to sit still), so lost-fix records have a true track to be wrong against.
+        let gpsSim = config.gps.mode != .locked
+        if gpsSim { e.gps = GpsModel(config.gps) }
         let last = max(0, count) - 1
         var out: [Emitted] = []
         for i in 0..<max(0, count) {
+            let milesBefore = e.odometerMiles
             e.advance(dt: dt)
+            if gpsSim {
+                let (la, lo) = GpsModel.offset(e.latitude, e.longitude, bearingDeg: Double(e.headingDeg),
+                                               meters: (e.odometerMiles - milesBefore) * 1609.344)
+                e.latitude = la; e.longitude = lo
+                e.gps?.tick(e, dt: dt)
+            }
             // The newest record is the key going off: a tracker's final flash write before it sleeps
             // is a shutdown, so the backlog ends stopped rather than mid-drive at 60 mph.
             if i == last {

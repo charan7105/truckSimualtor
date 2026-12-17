@@ -41,6 +41,11 @@ namespace MatrackSim.Core
             int rawOdo = (int)Math.Round(e.OdometerMiles / MilesPerRawOdo, MidpointRounding.AwayFromZero);
             int engHrsX100 = (int)Math.Round(e.EngineHours * 100, MidpointRounding.AwayFromZero);
             var (hhmmss, ddmmyy) = UtcTokens(date);
+            // GPS receiver view (fields 6/7/8/15): without a fix a real tracker still sends a position -
+            // a stale or approximate one - which is what makes the app's track jump back and forth.
+            var gps = e.Gps != null
+                ? e.Gps.Report(e)
+                : new GpsReport { Latitude = e.Latitude, Longitude = e.Longitude, Lock = 3, Satellites = e.Satellites };
             var fields = new[]
             {
                 prefix,                                                              // 0  type
@@ -49,16 +54,16 @@ namespace MatrackSim.Core
                 speedKmh.ToString(CultureInfo.InvariantCulture),                    // 3  speed km/h
                 rawOdo.ToString(CultureInfo.InvariantCulture),                      // 4  odometer ×10 km
                 engHrsX100.ToString(CultureInfo.InvariantCulture),                  // 5  engine hours ×100
-                e.Latitude.ToString("F6", CultureInfo.InvariantCulture),           // 6  latitude
-                e.Longitude.ToString("F6", CultureInfo.InvariantCulture),          // 7  longitude
-                "3",                                                                // 8  GPS lock (2|3 = locked)
+                gps.Latitude.ToString("F6", CultureInfo.InvariantCulture),         // 6  latitude (receiver's view)
+                gps.Longitude.ToString("F6", CultureInfo.InvariantCulture),        // 7  longitude
+                gps.Lock.ToString(CultureInfo.InvariantCulture),                   // 8  GPS lock (2|3 = locked, 0 = no fix)
                 e.HeadingDeg.ToString(CultureInfo.InvariantCulture),               // 9  heading
                 hhmmss,                                                              // 10 HHMMSS utc
                 ddmmyy,                                                              // 11 DDMMYY utc
                 e.EcmActive ? "1" : "0",                                            // 12 ecm
                 e.FuelLevelPct.ToString("F1", CultureInfo.InvariantCulture),       // 13 fuel tank 1 (%)
                 e.FuelLevel2Pct.ToString("F1", CultureInfo.InvariantCulture),      // 14 fuel tank 2 (%)
-                e.Satellites.ToString(CultureInfo.InvariantCulture),               // 15 satellites
+                gps.Satellites.ToString(CultureInfo.InvariantCulture),             // 15 satellites
                 e.GpsSpeedKmh.ToString(CultureInfo.InvariantCulture)               // 16 gps speed
             };
             // Fault injection: substitute any overridden field verbatim. Applied last so it can express

@@ -57,6 +57,12 @@ namespace MatrackSim.Core
         public double SpeedMph = 0.0;
         public double OdometerMiles = 25_000.0;
         public double EngineHours = 4_352.5;
+        /// <summary>
+        /// Simulated GPS receiver (fields 6/7/8/15). Null = always a perfect fix at the true position
+        /// (the original behaviour). Latitude/Longitude below stay the TRUE position either way.
+        /// </summary>
+        public GpsModel Gps;
+
         public double Latitude = 37.78687;
         public double Longitude = -121.977687;
         public int HeadingDeg = 103;

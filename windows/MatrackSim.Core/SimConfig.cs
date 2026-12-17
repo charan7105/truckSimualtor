@@ -174,6 +174,14 @@ namespace MatrackSim.Core
         public int? OdoLockedSlot = null;
         /// <summary>Field 7 of the odo report. 2 = J1939, matching the 00FD sample.</summary>
         public int OdoCanMode = 2;
+
+        /// <summary>
+        /// GPS receiver simulation (CONNECTION panel -> Signal tab). Locked = the original behaviour.
+        /// NoFix/Weak/Auto put lock 0/2, few satellites and a WRONG nearby position (frozen / behind /
+        /// scatter) into live AND stored packets - the "track jumps backward, then snaps back on re-lock"
+        /// field issue. Mirrors SimConfig.gps in the Swift build.
+        /// </summary>
+        public GpsSettings Gps = new GpsSettings();
         /// <summary>
         /// Prefix for the odo report. 00FD sends LO, which is the default. BUT the ELD app only
         /// dispatches on "XO," (BleClass) and its parser rejects anything whose first field is not

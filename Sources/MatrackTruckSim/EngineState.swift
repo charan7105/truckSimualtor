@@ -27,6 +27,10 @@ final class EngineState {
     var speedMph = 0.0
     var odometerMiles = 25_000.0
     var engineHours = 4_352.5
+    /// Simulated GPS receiver (fields 6/7/8/15). nil = always a perfect fix at the true position
+    /// (the original behaviour). latitude/longitude below stay the TRUE position either way.
+    var gps: GpsModel?
+
     var latitude = 37.78687
     var longitude = -121.977687
     var headingDeg = 103

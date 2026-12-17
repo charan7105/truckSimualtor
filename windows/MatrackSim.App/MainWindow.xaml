@@ -754,6 +754,41 @@
                                                       IsChecked="{Binding FlickerOn, Mode=OneWay}" Click="Flicker_Click"
                                                       ToolTip="Wobble the signal at the edge of range — the phone's connection flickers like a real weak spot" />
                                     </DockPanel>
+                                        <!-- GPS receiver: lock / satellites / reported position in live AND stored packets.
+                                             Without a fix a real tracker still sends a (wrong) nearby position — the app's
+                                             track then jumps backward / zig-zags and snaps back on re-lock. -->
+                                        <Border Height="1" Background="{StaticResource Stroke}" Margin="0,4,0,8" />
+                                        <DockPanel Margin="0,0,0,8">
+                                            <TextBlock Text="GPS" Style="{StaticResource Sec}" />
+                                            <TextBlock Text="{Binding GpsState}" HorizontalAlignment="Right" FontSize="11"
+                                                       FontWeight="Black" Foreground="{Binding GpsBrush}" />
+                                        </DockPanel>
+                                        <UniformGrid Columns="4" Margin="0,0,0,8">
+                                            <ToggleButton Content="LOCKED" Style="{StaticResource NeonToggle}" Tag="{StaticResource Ice}" CommandParameter="Locked" IsChecked="{Binding ActiveGpsLocked, Mode=OneWay}" Click="Gps_Click" Margin="0,0,6,0"
+                                                          ToolTip="Normal fix: lock 3, 11 satellites, true position" />
+                                            <ToggleButton Content="WEAK" Style="{StaticResource NeonToggle}" Tag="{StaticResource Ice}" CommandParameter="Weak" IsChecked="{Binding ActiveGpsWeak, Mode=OneWay}" Click="Gps_Click" Margin="0,0,6,0"
+                                                          ToolTip="Lock 2, 4 satellites, ±10 m wobble — the app still counts lock 2 as locked" />
+                                            <ToggleButton Content="NO FIX" Style="{StaticResource NeonToggle}" Tag="{StaticResource Ice}" CommandParameter="NoFix" IsChecked="{Binding ActiveGpsNoFix, Mode=OneWay}" Click="Gps_Click" Margin="0,0,6,0"
+                                                          ToolTip="Lock 0, 0–2 satellites and a WRONG nearby position (style + error below)" />
+                                            <ToggleButton Content="AUTO" Style="{StaticResource NeonToggle}" Tag="{StaticResource Ice}" CommandParameter="Auto" IsChecked="{Binding ActiveGpsAuto, Mode=OneWay}" Click="Gps_Click"
+                                                          ToolTip="Random fix losses (every 2–10 min, 20 s–3 min long) with random style and 100–2000 m error, plus weak spells" />
+                                        </UniformGrid>
+                                        <DockPanel Margin="0,0,0,6">
+                                            <TextBlock Text="No fix" Width="56" Foreground="{StaticResource Dim}" FontSize="11" VerticalAlignment="Center" />
+                                            <ComboBox SelectedIndex="{Binding GpsStyleIndex, Mode=TwoWay}"
+                                                      ToolTip="Which wrong position a tracker without a fix reports">
+                                                <ComboBoxItem Content="Frozen · stops, then jumps" ToolTip="Last good fix repeated — the truck seems to stop, then jumps ahead on re-lock" />
+                                                <ComboBoxItem Content="Behind · jumps backward" ToolTip="A point 'Error' meters back along the driven track — jumps BACKWARD on loss, forward on re-lock" />
+                                                <ComboBoxItem Content="Scatter · zig-zag" ToolTip="A random point within 'Error' meters, new every packet — zig-zag track" />
+                                            </ComboBox>
+                                        </DockPanel>
+                                        <DockPanel Margin="0,0,0,8">
+                                            <TextBlock Text="Error" Width="56" Foreground="{StaticResource Dim}" FontSize="11" VerticalAlignment="Center" />
+                                            <TextBlock Text="{Binding GpsErrorText}" Width="60" DockPanel.Dock="Right" HorizontalAlignment="Right"
+                                                       FontFamily="{StaticResource Mono}" FontSize="11" Foreground="{StaticResource Ice}" VerticalAlignment="Center" />
+                                            <Slider Minimum="50" Maximum="5000" Value="{Binding GpsErrorMeters, Mode=TwoWay}"
+                                                    ToolTip="How far off the no-fix position is (Behind / Scatter)" />
+                                        </DockPanel>
                                         </StackPanel>
                                       </ScrollViewer>
                                     </TabItem>
