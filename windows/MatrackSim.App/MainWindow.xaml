@@ -686,10 +686,18 @@
 
                         <!-- CONNECTION · SIGNAL panel (moves here, fills to the bottom) -->
                         <ctl:Card Grid.Row="2" Title="CONNECTION · SIGNAL" Glyph="&#xE704;" Tint="{StaticResource Blue}">
-                                    <StackPanel>
+                                    <!-- A Grid, not a StackPanel: a StackPanel hands its child unlimited height, so the
+                                         tab's ScrollViewer measured a 1773-tall viewport, never scrolled, and everything
+                                         below the card's bottom edge - the odometer rows included - was clipped away with
+                                         no scrollbar to hint at it. Row 1 bounds the tabs to the card. -->
+                                    <Grid>
+                                      <Grid.RowDefinitions>
+                                        <RowDefinition Height="Auto" />
+                                        <RowDefinition Height="*" />
+                                      </Grid.RowDefinitions>
                                       <!-- Link state stays put across every tab: it is the one thing you must be able to read
                                            while doing something else. Mirrors the Swift liveStatusRow. -->
-                                      <DockPanel Margin="0,0,0,8">
+                                      <DockPanel Grid.Row="0" Margin="0,0,0,8">
                                         <TextBlock Text="{Binding SignalState}" FontSize="11" FontWeight="Black" Foreground="{Binding SignalBrush}" />
                                         <TextBlock Text="{Binding OutageCountdown}" HorizontalAlignment="Right" FontSize="10" FontWeight="SemiBold"
                                                    Foreground="{StaticResource Amber}"
@@ -699,7 +707,7 @@
                                            stacked signal, ESP32, every fault, test setup, raw effects and the stored dump — so the
                                            lower half was invisible with nothing on screen hinting it could scroll at all.
                                            Mirrors the Swift NetworkPanel. -->
-                                      <TabControl x:Name="NetTabs" Background="Transparent" BorderThickness="0">
+                                      <TabControl x:Name="NetTabs" Grid.Row="1" Background="Transparent" BorderThickness="0">
                                     <TabItem Header="Signal">
                                       <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
                                         <StackPanel Margin="0,8,4,0">
@@ -1065,7 +1073,7 @@
                                       </ScrollViewer>
                                     </TabItem>
                                       </TabControl>
-                                    </StackPanel>
+                                    </Grid>
                         </ctl:Card>
                     </Grid>
                 </Grid>
