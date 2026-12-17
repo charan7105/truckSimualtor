@@ -73,10 +73,19 @@ namespace MatrackSim.App
                                               .Transform(new System.Windows.Point(0, 0)).Y;
                     FaultScroller.ScrollToVerticalOffset(FaultScroller.VerticalOffset + top - 8);
                     FaultScroller.UpdateLayout();
-                    // Say what actually happened, so a render that shows the wrong part of the panel
-                    // can be diagnosed from the CI log instead of by guessing at the picture.
-                    Console.WriteLine($"[shot] odo header at {top:0} in a {FaultScroller.ScrollableHeight:0}-tall scroll, "
-                                      + $"offset now {FaultScroller.VerticalOffset:0}, viewport {FaultScroller.ViewportHeight:0}");
+                    // Scrolling by offset alone silently did nothing when the tab had just been realised,
+                    // so ask the element itself as well - whichever works, the heading ends up on screen.
+                    OdoSourcesHeader.BringIntoView();
+                    FaultScroller.UpdateLayout();
+                    // Say what actually happened next to the PNG. This is a WinExe: Console.WriteLine goes
+                    // nowhere, so a wrong render could only be guessed at from the picture.
+                    try
+                    {
+                        System.IO.File.WriteAllText(System.IO.Path.ChangeExtension(cliArgs[2], ".txt"),
+                            $"odo header at {top:0} in a {FaultScroller.ScrollableHeight:0}-tall scroll, "
+                            + $"offset now {FaultScroller.VerticalOffset:0}, viewport {FaultScroller.ViewportHeight:0}\n");
+                    }
+                    catch { }
                     await Dispatcher.Yield(DispatcherPriority.ContextIdle);
                     await System.Threading.Tasks.Task.Delay(1200);          // let the gauges and bindings settle
                     SaveWindowPng(cliArgs[2]);

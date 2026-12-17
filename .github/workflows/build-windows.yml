@@ -87,4 +87,6 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: windows-cockpit-png
-          path: windows-cockpit.png
+          path: |
+            windows-cockpit.png
+            windows-cockpit.txt
