@@ -292,6 +292,10 @@ namespace MatrackSim.App
         private double violationHoldSec;            // F3: remaining seconds of the active violation
         private bool violationIsIdle;               // F3: alternate speeding ↔ idle
 
+        // Frames go out from the packet timers while SerialControl can fire from the UI thread. One
+        // line per frame is the board's whole protocol, so two unsynchronised writes can interleave
+        // and hand it a frame spliced into a command.
+        private readonly object serialWriteGate = new object();
         private bool espForcedDrop;                 // we sent "#drop" — the "#disconnected" that follows is ours, not the app's
 
         // BLE bookkeeping: WinRT reports connected centrals via SubscribedClients, not a single bool.
@@ -387,7 +391,7 @@ namespace MatrackSim.App
         {
             var sp = serialPort;
             if (Config.Link == SimConfig.Transport.Esp32Serial && sp != null && sp.IsOpen)
-            { try { sp.Write(cmd + "\n"); } catch { /* port may have vanished */ } }
+            { lock (serialWriteGate) { try { sp.Write(cmd + "\n"); } catch { /* port may have vanished */ } } }
         }
 
         /// <summary>Command the ESP32's real BLE TX power (no-op in BLE mode — Windows has no TX-power API).</summary>
@@ -1549,7 +1553,7 @@ namespace MatrackSim.App
                 List<byte[]> toSendSerial;
                 lock (pending) { if (pending.Count == 0) return; toSendSerial = new List<byte[]>(pending); pending.Clear(); }
                 foreach (var frame in toSendSerial)
-                { try { sp.Write(Encoding.UTF8.GetString(frame) + "\n"); } catch { } }   // 1 frame = 1 line = 1 BLE notify
+                { lock (serialWriteGate) { try { sp.Write(Encoding.UTF8.GetString(frame) + "\n"); } catch { } } }   // 1 frame = 1 line = 1 BLE notify
                 return;
             }
             var ch = dataChar;

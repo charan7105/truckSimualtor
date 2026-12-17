@@ -112,6 +112,7 @@ final class SimController: NSObject, ObservableObject, CBPeripheralManagerDelega
     private var lastDataPayload: String?       // F1: last live packet — re-emitted if the app NAKs ($ERR)
     private var awaitingAck = false            // F1: between a live packet and its $ACK (only when ackGatedCadence)
     private var awaitingAckSince: Date?
+    private let serialWriteGate = NSLock()     // one line per frame: writes must not interleave
     private var espForcedDrop = false          // we sent "#drop" — the "#disconnected" that follows is ours, not the app's
     private var lastWatchdog = Date()          // app sends $wdg every ~20s; a real tracker stops streaming if it stops
     private let bootOdometerMiles = SimConfig.default.startOdometerMiles   // for trip distance
@@ -237,7 +238,12 @@ final class SimController: NSObject, ObservableObject, CBPeripheralManagerDelega
     private func serialWrite(_ s: String) {
         guard serialFD >= 0 else { return }
         let bytes = Array(MTPacket.wireBytes(s))
+        // Frames go out from the packet timers while serialControl can fire from the UI thread. One
+        // line per frame is the board's whole protocol, so two unsynchronised writes can interleave
+        // and hand it a frame spliced into a command.
+        serialWriteGate.lock()
         _ = bytes.withUnsafeBytes { write(serialFD, $0.baseAddress, bytes.count) }
+        serialWriteGate.unlock()
     }
 
     /// Send a local control command to the ESP32 (no-op unless the serial port is open).
