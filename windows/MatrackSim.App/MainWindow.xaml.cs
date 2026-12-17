@@ -62,6 +62,9 @@ namespace MatrackSim.App
                     // The odometer panel lives on the "Bad data" tab, which is not the one that opens,
                     // so select it before measuring - otherwise the content has never been laid out.
                     NetTabs.SelectedIndex = 2;
+                    // A TabItem's content is only realised once it is shown, and one Yield is not enough
+                    // for it: the measure below then runs against an unlaid-out tree and the offset is 0.
+                    await System.Threading.Tasks.Task.Delay(600);
                     await Dispatcher.Yield(DispatcherPriority.ContextIdle);
                     // BringIntoView does nothing on this ScrollViewer, so set the offset outright:
                     // measure where the heading sits inside the scrolled content and go there.
