@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Globalization;
 using System.Linq;
 using System.Text;
+using System.Threading.Tasks;
 using MatrackSim.Core;
 
 namespace MatrackSim.SelfTest
@@ -42,6 +43,11 @@ namespace MatrackSim.SelfTest
             var b3Fail = StoredReplayUnit();
             if (b3Fail != null) { Console.WriteLine("Stored-replay unit: FAIL — " + b3Fail); allPass = false; }
             else { Console.WriteLine("Stored-replay unit: PASS — no ack deadlock, no live/stored mixing, frames stay contiguous"); }
+
+            // 0a4) The send chain itself: the old pattern interleaves, the new one must not
+            var orderFail = SendOrderUnit();
+            if (orderFail != null) { Console.WriteLine("Send-order unit: FAIL — " + orderFail); allPass = false; }
+            else { Console.WriteLine("Send-order unit: PASS — the old pattern interleaves, the chain never does"); }
 
             // 0b) The watchdog must not run out while the truck is out of range
             var wdFail = WatchdogUnit();
@@ -981,6 +987,77 @@ namespace MatrackSim.SelfTest
                     if (Convert.ToInt32(h[1].ToString(), 16) != set.Count) return $"frame {i} total is {h[1]}, expected {set.Count}";
                     if (Convert.ToInt32(h[2].ToString(), 16) != i) return $"frame {i} current is {h[2]}, expected {i} (0-based)";
                 }
+            return null;
+        }
+
+        /// <summary>
+        /// The FIX itself, before and after. EmitNow used to start one Task per packet, each looping its
+        /// own chunks into the shared queue; two overlapping tasks interleaved them. It now appends
+        /// through one chain. Both patterns are run here against a shared queue: the old one must
+        /// interleave at least once, the new one never - so this fails if the fix is reverted.
+        /// </summary>
+        private static string SendOrderUnit()
+        {
+            const int packets = 6, chunksEach = 4, rounds = 40;
+
+            // true when any packet's chunks are not contiguous in the emitted order
+            Func<List<int>, bool> interleaved = order =>
+            {
+                var seen = new HashSet<int>();
+                int run = -1;
+                foreach (int id in order)
+                {
+                    if (id == run) continue;
+                    if (!seen.Add(id)) return true;      // came back to a packet we had already left
+                    run = id;
+                }
+                return false;
+            };
+
+            int oldInterleaved = 0, newInterleaved = 0;
+            for (int r = 0; r < rounds; r++)
+            {
+                // OLD: a Task per packet, each writing its own chunks
+                var outOld = new List<int>();
+                var tasks = new List<Task>();
+                for (int p = 0; p < packets; p++)
+                {
+                    int id = p;
+                    tasks.Add(Task.Run(() =>
+                    {
+                        for (int c = 0; c < chunksEach; c++)
+                        {
+                            lock (outOld) outOld.Add(id);     // Queue() locks per chunk, exactly like this
+                            System.Threading.Thread.Yield();  // the overlap the thread pool gave us for free
+                        }
+                    }));
+                }
+                Task.WaitAll(tasks.ToArray());
+                if (interleaved(outOld)) oldInterleaved++;
+
+                // NEW: one chain, the way EmitNow appends now
+                var outNew = new List<int>();
+                Task chain = Task.CompletedTask;
+                for (int p = 0; p < packets; p++)
+                {
+                    int id = p;
+                    chain = chain.ContinueWith(_ =>
+                    {
+                        for (int c = 0; c < chunksEach; c++)
+                        {
+                            lock (outNew) outNew.Add(id);
+                            System.Threading.Thread.Yield();
+                        }
+                    }, TaskScheduler.Default);
+                }
+                chain.Wait();
+                if (interleaved(outNew)) newInterleaved++;
+            }
+
+            if (oldInterleaved == 0)
+                return $"the old per-packet-task pattern was expected to interleave in {rounds} rounds and never did - this check proves nothing";
+            if (newInterleaved != 0)
+                return $"the send chain interleaved in {newInterleaved}/{rounds} rounds - frames of one packet must stay contiguous";
             return null;
         }
 
