@@ -1178,6 +1178,33 @@ final class SimController: NSObject, ObservableObject, CBPeripheralManagerDelega
         return (keep, dropped)
     }
 
+    /// Arm a backlog the way an offline stretch would have, so the app's own readstr delivers it.
+    /// This is the ONLY path the app processes stored packets on: it resets storedEventsProcessed
+    /// right before readstr, so a dump pushed at any other moment is read as ordinary traffic.
+    /// outageStartedAt stays nil, which marks the batch as scenario-armed and already anchored.
+    /// Bench only, and deliberately NOT on SimConfig: that type is Codable, so a flag living there
+    /// could one day be written into a saved session and quietly leave the clamp off on a later launch.
+    /// The readstr path clamps the replay cadence to >=1s because a faster dump was found to break the
+    /// link (b62726a, 25 Sep 2026); reproducing that on purpose needs the clamp lifted for one run only.
+    var allowFastStoredReplay = false
+
+    // Read-only views of the armed batch, so the self-test can check armBacklog without opening up
+    // the replay state itself.
+    var benchPendingStoredCount: Int { pendingStored.count }
+    var benchPendingStoredCadence: Double { pendingStoredCadence }
+    var benchBatchIsAnchored: Bool { outageStartedAt == nil }
+
+    func armBacklog(count: Int, cadenceSec: Double) {
+        var options = WireBuilder.StoredDumpOptions.normal
+        options.startOdometerMiles = engine.odometerMiles
+        options.startEngineHours = engine.engineHours
+        let batch = WireBuilder.storedDump(count: count, config: config, options: options)
+        pendingStored = batch.filter { $0.kind == .stored }
+        pendingStoredCadence = cadenceSec
+        outageStartedAt = nil
+        info("BENCH BACKLOG: armed \(pendingStored.count) stored packets @ \(cadenceSec)s — the app's readstr will pull them")
+    }
+
     func stopDump() {
         scenarioTimer?.invalidate(); scenarioQueue.removeAll(); runningDump = nil; clearBanner(); info("scenario stopped")
     }
@@ -1549,7 +1576,9 @@ final class SimController: NSObject, ObservableObject, CBPeripheralManagerDelega
                 // "SAVED PACKET COUNT:0". popScenario() clears it once the queue drains.
                 undeliveredStored = deliverable
                 flashFullWarned = false
-                pendingStoredCadence = max(1.0, pendingStoredCadence)   // never dump faster than the app tolerates
+                if !allowFastStoredReplay {
+                    pendingStoredCadence = max(1.0, pendingStoredCadence)   // never dump faster than the app tolerates
+                }
                 scenarioQueue = q
                 scenarioTotal = q.count
                 runningDump = "Stored replay (\(n))"

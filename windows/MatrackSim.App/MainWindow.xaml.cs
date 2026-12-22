@@ -102,6 +102,16 @@ namespace MatrackSim.App
                 };
             }
 
+            // `bench` / `signal=` / `backlog=`: measured-test setup, mirroring the Swift arguments.
+            // backlog= is handled whether or not `bench` is given, as on the Mac - a run that armed no
+            // backlog because the word `bench` was missing would look like a quiet pass.
+            if (Array.IndexOf(cliArgs, "bench") >= 0
+                || Array.Exists(cliArgs, a2 => a2.StartsWith("backlog=", StringComparison.Ordinal))
+                || Array.Exists(cliArgs, a2 => a2.StartsWith("dump=", StringComparison.Ordinal)))
+            {
+                Loaded += (s, e) => Sim.ApplyBenchArgs(cliArgs);
+            }
+
             // `demo` arg: skip the ignition sweep, load a random route and drive it — mirrors ContentView.onAppear.
             if (Environment.GetCommandLineArgs().Length > 1 && Environment.GetCommandLineArgs()[1] == "demo")
             {

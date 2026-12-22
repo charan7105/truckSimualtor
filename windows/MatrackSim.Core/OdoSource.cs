@@ -1,8 +1,35 @@
+using System;
+using System.Globalization;
 using System.Collections.Generic;
 using System.Linq;
 
 namespace MatrackSim.Core
 {
+    /// <summary>
+    /// Bench launch arguments (`backlog=300@0.25`, `dump=300@0.5`, `signal=25`). Parsing lives here, apart
+    /// from the UI, so a malformed argument is caught by the self-test rather than at 2am on a bench.
+    /// Mirrors BenchArgs in the Swift build.
+    /// </summary>
+    public static class BenchArgs
+    {
+        /// <summary>"300@0.25" -> (300, 0.25). false for anything not a positive count AND a positive cadence.</summary>
+        public static bool TryCountAtCadence(string spec, out int count, out double cadenceSec)
+        {
+            count = 0; cadenceSec = 0;
+            if (string.IsNullOrEmpty(spec)) return false;
+            var parts = spec.Split('@');
+            if (parts.Length != 2) return false;
+            if (!int.TryParse(parts[0], NumberStyles.Integer, CultureInfo.InvariantCulture, out count)) return false;
+            if (!double.TryParse(parts[1], NumberStyles.Float, CultureInfo.InvariantCulture, out cadenceSec)) return false;
+            return count > 0 && cadenceSec > 0;
+        }
+
+        /// <summary>`signal=` is a percentage: outside 0-100 is clamped, missing or bad is FULL.</summary>
+        public static double SignalPct(string raw) =>
+            double.TryParse(raw, NumberStyles.Float, CultureInfo.InvariantCulture, out double v)
+                ? Math.Min(100, Math.Max(0, v)) : 100;
+    }
+
     /// <summary>
     /// When a real tracker stops streaming for want of the app's $wdg keepalive.
     /// Pure so both builds can check the same rule. Mirrors LinkRules in the Swift build.

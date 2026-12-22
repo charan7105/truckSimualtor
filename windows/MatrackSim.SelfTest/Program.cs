@@ -49,6 +49,11 @@ namespace MatrackSim.SelfTest
             if (orderFail != null) { Console.WriteLine("Send-order unit: FAIL — " + orderFail); allPass = false; }
             else { Console.WriteLine("Send-order unit: PASS — the old pattern interleaves, the chain never does"); }
 
+            // 0a5) The bench launch arguments
+            var benchFail = BenchArgsUnit();
+            if (benchFail != null) { Console.WriteLine("Bench-args unit: FAIL — " + benchFail); allPass = false; }
+            else { Console.WriteLine("Bench-args unit: PASS — N@cadence parsing and the signal clamp"); }
+
             // 0b) The watchdog must not run out while the truck is out of range
             var wdFail = WatchdogUnit();
             if (wdFail != null) { Console.WriteLine("Watchdog unit: FAIL — " + wdFail); allPass = false; }
@@ -1058,6 +1063,34 @@ namespace MatrackSim.SelfTest
                 return $"the old per-packet-task pattern was expected to interleave in {rounds} rounds and never did - this check proves nothing";
             if (newInterleaved != 0)
                 return $"the send chain interleaved in {newInterleaved}/{rounds} rounds - frames of one packet must stay contiguous";
+            return null;
+        }
+
+        /// <summary>
+        /// The bench launch arguments. A malformed one must be refused, not silently turned into a run
+        /// that reports packets nobody sent. Mirrors benchArgsUnit in the Swift self-test.
+        /// </summary>
+        private static string BenchArgsUnit()
+        {
+            if (!BenchArgs.TryCountAtCadence("300@0.25", out int n, out double cad) || n != 300 || Math.Abs(cad - 0.25) > 1e-9)
+                return "300@0.25 must parse";
+            foreach (var bad in new[] { "300", "300@", "@0.5", "0@0.5", "300@0", "-5@0.5", "300@-1", "abc@0.5", "300@x", "300@0.5@1", "" })
+                if (BenchArgs.TryCountAtCadence(bad, out _, out _)) return $"'{bad}' must be refused";
+
+            if (BenchArgs.SignalPct(null) != 100) return "missing signal= must be FULL";
+            if (BenchArgs.SignalPct("abc") != 100) return "junk signal= must be FULL";
+            if (BenchArgs.SignalPct("25") != 25) return "signal=25 must be 25";
+            if (BenchArgs.SignalPct("-10") != 0 || BenchArgs.SignalPct("250") != 100) return "signal= must clamp to 0-100";
+
+            // ArmBacklog itself lives on TrackerPeripheral, in the Windows-only App assembly, which this
+            // netstandard self-test cannot reference. What it does IS covered: the batch it arms comes
+            // straight from WireBuilder.StoredDump with the engine's current start values.
+            var opts = WireBuilder.StoredDumpOptions.Normal.WithStart(26_000, 4_400);
+            var armed = WireBuilder.StoredDump(12, SimConfig.Default, opts).FindAll(x => x.ItemKind == Emitted.Kind.Stored);
+            if (armed.Count != 12) return $"a 12-packet backlog armed {armed.Count}";
+            var firstRow = MTDecoder.Decode(armed[0].Wire);
+            if (firstRow == null || (firstRow.OdometerMiles ?? 0) < 26_000)
+                return $"the armed backlog must start from the engine's odometer, got {firstRow?.OdometerMiles ?? -1}";
             return null;
         }
 

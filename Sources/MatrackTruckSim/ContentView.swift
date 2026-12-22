@@ -15,6 +15,8 @@ struct ContentView: View {
     @AppStorage("uiZoom") private var uiZoom: Double = 1.0
     @State private var showDTC = false
     @State private var linkCopied = false   // brief ✓ feedback after tapping the FUEL LINK pill to copy the address
+    /// onAppear can fire again (window reopened), and a second bench dump would invalidate the run.
+    @State private var benchDumpScheduled = false
     @ObservedObject private var bridge = SimBridge.shared   // LAN link the Fuel App follows
 
     var body: some View {
@@ -94,6 +96,74 @@ struct ContentView: View {
                 sim.config.odoFlipIntervalSec = 2          // tight, so a short capture shows several flips
                 sim.setEngine(true)
                 sim.setSpeed(60)
+            }
+            // `bench` sets the rig up for a measured test and nothing else: AUTO signal OFF (it dips
+            // out of range every 5-10 min on its own, which would be indistinguishable from the drop
+            // we are hunting), FULL signal, engine on, 70 mph, real time. Reproducible, and it keeps a
+            // test run free of stray clicks.
+            if ProcessInfo.processInfo.arguments.contains("bench") {
+                sim.skipStartup()
+                sim.setAutoSignal(false)
+                sim.config.timeMultiplier = 1
+                // `signal=25` overrides the FULL default, so a run can combine stored-packet load with a
+                // weak link - the condition the customer cases were in, not a full-signal bench.
+                // setSignal, not the fields by hand: it also pushes the real TX power to an ESP32, so the
+                // log and the phone's actual RSSI cannot disagree.
+                let pct = BenchArgs.signalPct(ProcessInfo.processInfo.arguments
+                    .first(where: { $0.hasPrefix("signal=") })
+                    .map { String($0.dropFirst("signal=".count)) })
+                sim.setSignal(pct)
+                sim.setEngine(true)
+                sim.setSpeed(70)
+                sim.info("BENCH: AUTO off, signal \(Int(sim.config.signalPct))%, 70 mph, 1x, extraDelay \(Int(sim.config.extraDelayMs))ms - measured-test setup")
+            }
+            // `backlog=300@0.25` arms a backlog BEFORE the phone connects, so the app's own readstr
+            // pulls it - the only path on which the app treats packets as stored records. `dump=` pushes
+            // them outside that window, which the app reads as ordinary traffic.
+            if let arg = ProcessInfo.processInfo.arguments.first(where: { $0.hasPrefix("backlog=") }) {
+                if let spec = BenchArgs.countAtCadence(arg.dropFirst("backlog=".count)) {
+                    sim.allowFastStoredReplay = true     // bench: reproduce the cadence we normally forbid
+                    sim.armBacklog(count: spec.count, cadenceSec: spec.cadenceSec)
+                } else {
+                    sim.info("BENCH BACKLOG: bad arg '\(arg)', expected backlog=N@cadence — not armed")
+                }
+            }
+            // `dump=300@0.5` fires one stored dump of N packets at that cadence, once the phone has
+            // subscribed. The Count/Cadence sliders cannot be set to an exact value by hand, and a
+            // measured test must report the number it actually ran - so take it from the command line.
+            if let arg = ProcessInfo.processInfo.arguments.first(where: { $0.hasPrefix("dump=") }),
+               !benchDumpScheduled {                          // onAppear can fire again; never dump twice
+                if let spec = BenchArgs.countAtCadence(arg.dropFirst("dump=".count)) {
+                    let n = spec.count, cad = spec.cadenceSec
+                    benchDumpScheduled = true
+                    Task { @MainActor in
+                        // `connected` IS the subscription: it is set in didSubscribeTo (BLE) and on
+                        // "#subscribed" (ESP32), and cleared when the link goes. A dump sent before the
+                        // notify subscription goes nowhere, and the run would report packets the phone
+                        // never had. Give up rather than wait for ever on a phone that never arrives, so
+                        // a failed run says so instead of looking like a quiet pass.
+                        let deadline = Date().addingTimeInterval(120)
+                        while !sim.connected && Date() < deadline {
+                            try? await Task.sleep(nanoseconds: 500_000_000)
+                        }
+                        guard sim.connected else {
+                            sim.info("BENCH DUMP: no phone subscribed within 120s — dump NOT run")
+                            return
+                        }
+                        // Let the connect chatter finish so the dump is the only thing happening - then
+                        // check again, because the phone can drop during those 20s and a dump into a
+                        // dead link would still be reported as sent.
+                        try? await Task.sleep(nanoseconds: 20_000_000_000)
+                        guard sim.connected else {
+                            sim.info("BENCH DUMP: phone dropped before the dump started — dump NOT run")
+                            return
+                        }
+                        sim.info("BENCH DUMP: \(n) stored packets @ \(cad)s cadence — starting now")
+                        sim.dumpStoredPackets(count: n, cadenceSec: cad, stopDrive: false)
+                    }
+                } else {
+                    sim.info("BENCH DUMP: bad arg '\(arg)', expected dump=N@cadence — dump NOT run")
+                }
             }
             // `serial=/dev/ttys004` opens the ESP32 transport on that device at launch. The board paths
             // (reset, unplug, the name it reports) otherwise need hardware in hand to exercise at all;

@@ -20,6 +20,9 @@ enum SelfTest {
         if let f = gpsUnit() { print("GPS unit: FAIL — \(f)"); allPass = false }
         else { print("GPS unit: PASS — locked/weak/no-fix (frozen, behind, scatter), auto, stored dump") }
 
+        if let f = benchArgsUnit() { print("Bench-args unit: FAIL — \(f)"); allPass = false }
+        else { print("Bench-args unit: PASS — N@cadence parsing, signal clamp, armBacklog leaves the batch anchored") }
+
         if let f = storedReplayUnit() { print("Stored-replay unit: FAIL — \(f)"); allPass = false }
         else { print("Stored-replay unit: PASS — no ack deadlock, no live/stored mixing, frames stay contiguous") }
 
@@ -911,6 +914,31 @@ enum SelfTest {
     /// Sandeep's B3: stored-replay deadlock, live packets mixed into a dump, and chunk interleaving.
     /// His fixes targeted the old dump code, so each case is re-checked against the current one.
     /// Mirrors StoredReplayUnit in the C# self-test.
+    /// The bench launch arguments (`backlog=N@cad`, `dump=N@cad`, `signal=`). A malformed one must be
+    /// refused, not silently turned into a run that reports packets nobody sent.
+    private static func benchArgsUnit() -> String? {
+        guard let ok = BenchArgs.countAtCadence("300@0.25"), ok.count == 300, ok.cadenceSec == 0.25 else {
+            return "300@0.25 must parse"
+        }
+        for bad in ["300", "300@", "@0.5", "0@0.5", "300@0", "-5@0.5", "300@-1", "abc@0.5", "300@x", "300@0.5@1", ""] {
+            if BenchArgs.countAtCadence(Substring(bad)) != nil { return "'\(bad)' must be refused" }
+        }
+        // signal= is a percentage: clamped, and FULL when missing or junk
+        if BenchArgs.signalPct(nil) != 100 { return "missing signal= must be FULL" }
+        if BenchArgs.signalPct("abc") != 100 { return "junk signal= must be FULL" }
+        if BenchArgs.signalPct("25") != 25 { return "signal=25 must be 25" }
+        if BenchArgs.signalPct("-10") != 0 || BenchArgs.signalPct("250") != 100 { return "signal= must clamp to 0...100" }
+
+        // armBacklog must leave the batch anchored (outageStartedAt nil) and set the cadence, or the
+        // readstr path re-anchors it and the records land outside the app's stored window.
+        let sim = SimController()
+        sim.armBacklog(count: 12, cadenceSec: 0.25)
+        if sim.benchPendingStoredCount != 12 { return "armBacklog armed \(sim.benchPendingStoredCount) packets, expected 12" }
+        if sim.benchPendingStoredCadence != 0.25 { return "armBacklog cadence \(sim.benchPendingStoredCadence), expected 0.25" }
+        if !sim.benchBatchIsAnchored { return "armBacklog must leave outageStartedAt nil (scenario-armed, already anchored)" }
+        return nil
+    }
+
     private static func storedReplayUnit() -> String? {
         // 1) a lost $ACK must not stall the stream for ever
         if LinkRules.ackReady(ackGated: true, awaitingAck: true, secondsSinceAck: 0.5, packetIntervalSec: 1) { return "ack-gated: must wait for the ACK" }

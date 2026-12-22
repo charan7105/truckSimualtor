@@ -604,6 +604,70 @@ namespace MatrackSim.App
         }
 
         /// <summary>
+        /// Bench only, and deliberately NOT on SimConfig: that type is serialisable, so a flag living
+        /// there could one day be written into a saved session and quietly leave the clamp off on a later
+        /// launch. The readstr path clamps the replay cadence to >=1s because a faster dump was found to
+        /// break the link (b62726a, 25 Sep 2026); reproducing that needs the clamp lifted for one run.
+        /// Mirrors allowFastStoredReplay in the Swift build.
+        /// </summary>
+        public bool AllowFastStoredReplay = false;
+
+        /// <summary>
+        /// `bench` sets the rig up for a measured test and nothing else: AUTO signal OFF (it dips out of
+        /// range on its own, which would be indistinguishable from the drop we are hunting), FULL signal,
+        /// engine on, 70 mph, real time. `signal=25` overrides FULL. `backlog=300@0.25` arms a backlog
+        /// BEFORE the phone connects, so the app's own readstr pulls it. Mirrors the Swift bench
+        /// arguments; `dump=` (which waits for the phone to subscribe) is macOS-only for now.
+        /// </summary>
+        public void ApplyBenchArgs(string[] args)
+        {
+            if (Array.IndexOf(args, "bench") >= 0)
+            {
+                SkipStartup();
+                SetAutoSignal(false);
+                Config.TimeMultiplier = 1;
+                var sigArg = Array.Find(args, a => a.StartsWith("signal=", StringComparison.Ordinal));
+                SetSignal(BenchArgs.SignalPct(sigArg?.Substring("signal=".Length)));
+                SetEngine(true);
+                SetSpeed(70);
+                Info($"BENCH: AUTO off, signal {(int)Config.SignalPct}%, 70 mph, 1x, extraDelay {(int)Config.ExtraDelayMs}ms - measured-test setup");
+            }
+
+            var backlogArg = Array.Find(args, a => a.StartsWith("backlog=", StringComparison.Ordinal));
+            if (backlogArg != null)
+            {
+                if (BenchArgs.TryCountAtCadence(backlogArg.Substring("backlog=".Length), out int n, out double cad))
+                {
+                    AllowFastStoredReplay = true;   // bench: reproduce the cadence we normally forbid
+                    ArmBacklog(n, cad);
+                }
+                else Info($"BENCH BACKLOG: bad arg '{backlogArg}', expected backlog=N@cadence — not armed");
+            }
+
+            // dump= waits for the phone to subscribe before firing; that half is macOS-only so far. Say
+            // so rather than ignore it, or a Windows run would report a dump that never happened.
+            if (Array.Exists(args, a => a.StartsWith("dump=", StringComparison.Ordinal)))
+                Info("BENCH DUMP: dump= is macOS-only for now — NOT run on Windows. Use backlog= and let the app's readstr pull it.");
+        }
+
+        /// <summary>
+        /// Arm a backlog the way an offline stretch would have, so the app's own readstr delivers it.
+        /// This is the ONLY path the app processes stored packets on: it resets storedEventsProcessed
+        /// right before readstr, so a dump pushed at any other moment is read as ordinary traffic.
+        /// outageStartedAt stays null, which marks the batch as scenario-armed and already anchored.
+        /// Mirrors armBacklog in the Swift build.
+        /// </summary>
+        public void ArmBacklog(int count, double cadenceSec)
+        {
+            var options = WireBuilder.StoredDumpOptions.Normal.WithStart(engine.OdometerMiles, engine.EngineHours);
+            var batch = WireBuilder.StoredDump(count, Config, options);
+            pendingStored = batch.FindAll(x => x.ItemKind == Emitted.Kind.Stored);
+            pendingStoredCadence = cadenceSec;
+            outageStartedAt = null;
+            Info($"BENCH BACKLOG: armed {pendingStored.Count} stored packets @ {cadenceSec}s — the app's readstr will pull them");
+        }
+
+        /// <summary>
         /// Persist the session. The engine owns the telemetry half; the VIN and the chosen port live
         /// out here, so they are stamped on before the write rather than lost on every launch.
         /// </summary>
@@ -1891,7 +1955,8 @@ namespace MatrackSim.App
                     // the queue drains; a disconnect puts it back.
                     undeliveredStored = new List<Emitted>(split.Keep);
                     flashFullWarned = false;
-                    pendingStoredCadence = Math.Max(1.0, pendingStoredCadence);   // never dump faster than the app tolerates
+                    if (!AllowFastStoredReplay)
+                        pendingStoredCadence = Math.Max(1.0, pendingStoredCadence);   // never dump faster than the app tolerates
                     scenarioQueue = q;
                     runningDump = $"Stored replay ({n})";
                     scenarioTimer?.Dispose();

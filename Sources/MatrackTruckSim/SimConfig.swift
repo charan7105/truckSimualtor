@@ -329,6 +329,24 @@ struct OdoSourceConfig: Codable, Equatable {
     var offsetMiles: Double
 }
 
+/// Bench launch arguments (`backlog=300@0.25`, `dump=300@0.5`, `signal=25`). Parsing lives here, apart
+/// from the view, so a malformed argument is caught by the self-test rather than at 2am on a bench.
+/// Mirrors BenchArgs in the C# build.
+enum BenchArgs {
+    /// "300@0.25" -> (300, 0.25). nil for anything that is not a positive count AND a positive cadence.
+    static func countAtCadence(_ spec: Substring) -> (count: Int, cadenceSec: Double)? {
+        let parts = spec.split(separator: "@")
+        guard parts.count == 2, let n = Int(parts[0]), let cad = Double(parts[1]), n > 0, cad > 0 else { return nil }
+        return (n, cad)
+    }
+
+    /// `signal=` is a percentage: anything outside 0...100 is clamped, a missing or bad value is FULL.
+    static func signalPct(_ raw: String?) -> Double {
+        guard let raw, let v = Double(raw) else { return 100 }
+        return min(100, max(0, v))
+    }
+}
+
 /// When a real tracker stops streaming for want of the app's $wdg keepalive.
 /// Pure so both builds can check the same rule. Mirrors LinkRules in the C# build.
 enum LinkRules {
